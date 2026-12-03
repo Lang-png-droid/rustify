@@ -217,13 +217,14 @@ impl Shared {
 
     /// Forget the guild unless a playback start owns it.
     ///
-    /// The voice state is re-read from the cache under the gate, so a start
-    /// that completed while this waited is never wiped. The gate stays held
-    /// across `manager.leave`: releasing it first would let a concurrent start
-    /// register a track that this leave then kills.
+    /// Only `playing` is consulted, never the serenity cache: the cache lags a
+    /// just-finished `manager.join`, so it would report "not in voice" for a
+    /// start that already succeeded. An active playback cleans itself up — a
+    /// dead connection raises `TrackEvent::Error`, `TrackEnded` advances, and
+    /// the idle timer leaves and clears the guild.
     pub async fn forget_unless_active(self: &Arc<Self>, ctx: &Context, guild: u64) {
         let _gate = self.gate(guild).await;
-        if self.playback(guild).await.is_active() && bot_in_voice(ctx, guild) {
+        if self.playback(guild).await.is_active() {
             return;
         }
         self.forget(ctx, guild).await;
@@ -298,17 +299,6 @@ pub async fn resolve(
 
 fn is_url(query: &str) -> bool {
     query.starts_with("http://") || query.starts_with("https://")
-}
-
-/// Whether the cache still shows the bot connected to a voice channel.
-fn bot_in_voice(ctx: &Context, guild: u64) -> bool {
-    let bot = ctx.cache.current_user().id;
-    ctx.cache.guild(GuildId::new(guild)).is_some_and(|guild| {
-        guild
-            .voice_states
-            .get(&bot)
-            .is_some_and(|state| state.channel_id.is_some())
-    })
 }
 
 /// Whether any non-bot user sits in `channel`.
