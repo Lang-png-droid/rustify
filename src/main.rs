@@ -1,65 +1,74 @@
+mod audio;
+mod commands;
 mod config;
+mod queue;
+
+use std::sync::Arc;
 
 use serenity::{
-    all::{
-        Command, CommandInteraction, CreateCommand, CreateInteractionResponse,
-        CreateInteractionResponseMessage, GuildId, Interaction,
-    },
+    all::{Interaction, VoiceState},
     async_trait,
     model::gateway::Ready,
     prelude::*,
 };
+use songbird::SerenityInit;
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
+use crate::audio::Shared;
+
 struct Handler {
     guild_id: Option<u64>,
+    state: Arc<Shared>,
 }
 
 #[async_trait]
 impl EventHandler for Handler {
     async fn ready(&self, ctx: Context, ready: Ready) {
-        info!("Rustify is online as {}", ready.user.name);
-
-        let command = CreateCommand::new("ping")
-            .description("Check whether Rustify is alive");
-
-        let result = match self.guild_id {
-            Some(guild_id) => {
-                ctx.http
-                    .create_guild_command(GuildId::new(guild_id), &command)
-                    .await
-            },
-            None => Command::create_global_command(&ctx.http, command).await,
-        };
-
-        match result {
-            Ok(_) => info!("Slash command /ping registered!"),
-            Err(err) => error!("Failed to register command: {err}"),
-        }
+        info!("Rustify aktif sebagai {}", ready.user.name);
+        commands::register(&ctx, self.guild_id).await;
     }
 
     async fn interaction_create(&self, ctx: Context, interaction: Interaction) {
         if let Interaction::Command(command) = interaction {
-            if command.data.name == "ping" {
-                if let Err(error) = ping_command(&ctx, &command).await {
-                    error!("Ping command error: {error}");
-                }
-            }
+            commands::handle(&ctx, &command, &self.state).await;
         }
     }
-}
 
-async fn ping_command(
-    ctx: &Context,
-    command: &CommandInteraction,
-) -> serenity::Result<()> {
-    let response = CreateInteractionResponse::Message(
-        CreateInteractionResponseMessage::new()
-            .content("Pong! Rustify is alive."),
-    );
+    async fn voice_state_update(
+        &self,
+        ctx: Context,
+        _old: Option<VoiceState>,
+        new: VoiceState,
+    ) {
+        let Some(guild) = new.guild_id else {
+            return;
+        };
+        let guild_id = guild.get();
+        let bot = ctx.cache.current_user().id;
 
-    command.create_response(&ctx.http, response).await
+        if new.user_id == bot && new.channel_id.is_none() {
+            self.state.forget(&ctx, guild_id).await;
+            return;
+        }
+
+        let Some(channel) = self.state.channel(guild_id).await else {
+            return;
+        };
+        let occupied = ctx.cache.guild(guild).is_some_and(|guild| {
+            guild
+                .voice_states
+                .values()
+                .any(|state| state.user_id != bot && state.channel_id == Some(channel))
+        });
+
+        if occupied {
+            self.state.cancel_idle(guild_id).await;
+        } else {
+            info!("Kanal suara kosong, Rustify keluar dari guild {guild_id}");
+            self.state.forget(&ctx, guild_id).await;
+        }
+    }
 }
 
 #[tokio::main]
@@ -73,21 +82,25 @@ async fn main() {
         )
         .init();
 
-    let config = config::Config::from_env();
+    let settings = config::Config::from_env();
+    let token = settings.token.clone();
+    let guild_id = settings.guild_id;
+    let state = Shared::new(settings);
 
-    let intents =
-        GatewayIntents::GUILDS | GatewayIntents::GUILD_VOICE_STATES;
+    let intents = GatewayIntents::GUILDS | GatewayIntents::GUILD_VOICE_STATES;
 
-    let mut client = Client::builder(&config.token, intents)
+    let mut client = Client::builder(&token, intents)
         .event_handler(Handler {
-            guild_id: config.guild_id,
+            guild_id,
+            state: Arc::clone(&state),
         })
+        .register_songbird()
         .await
-        .expect("Failed to create Discord client");
+        .expect("Gagal membuat klien Discord");
 
-    info!("Starting Rustify...");
+    info!("Menjalankan Rustify...");
 
     if let Err(error) = client.start().await {
-        error!("Client error: {error}");
+        error!("Klien error: {error}");
     }
 }

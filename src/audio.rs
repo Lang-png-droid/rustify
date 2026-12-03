@@ -1,0 +1,305 @@
+use std::{
+    collections::HashMap,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
+
+use reqwest::Client;
+use serenity::{
+    all::{ChannelId, Context, GuildId},
+    async_trait,
+};
+use songbird::{
+    events::{Event, EventContext, EventHandler, TrackEvent},
+    input::{Input, YoutubeDl},
+    tracks::{Track, TrackHandle},
+};
+use tokio::{sync::Mutex, task::JoinHandle, time::sleep};
+use tracing::{error, warn};
+
+use crate::{
+    config::{self, Config},
+    queue::{GuildQueue, QueuedTrack},
+};
+
+struct Playing {
+    seq: u64,
+    handle: TrackHandle,
+}
+
+pub struct Shared {
+    pub config: Arc<Config>,
+    pub http: Client,
+    pub queues: Arc<Mutex<HashMap<u64, GuildQueue>>>,
+    channels: Mutex<HashMap<u64, ChannelId>>,
+    playing: Mutex<HashMap<u64, Playing>>,
+    timers: Mutex<HashMap<u64, (u64, JoinHandle<()>)>>,
+    seq: AtomicU64,
+}
+
+impl Shared {
+    pub fn new(config: Config) -> Arc<Self> {
+        Arc::new(Self {
+            config: Arc::new(config),
+            http: Client::new(),
+            queues: Arc::new(Mutex::new(HashMap::new())),
+            channels: Mutex::new(HashMap::new()),
+            playing: Mutex::new(HashMap::new()),
+            timers: Mutex::new(HashMap::new()),
+            seq: AtomicU64::new(0),
+        })
+    }
+
+    fn next_seq(&self) -> u64 {
+        self.seq.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    fn ytdl_args(&self) -> Vec<String> {
+        let mut args = vec!["--no-playlist".to_string()];
+        if let Some(cookies) = &self.config.ytdlp_cookies {
+            args.push("--cookies".to_string());
+            args.push(cookies.clone());
+        }
+        args
+    }
+
+    pub async fn cancel_idle(&self, guild: u64) {
+        if let Some((_, handle)) = self.timers.lock().await.remove(&guild) {
+            handle.abort();
+        }
+    }
+
+    pub async fn start_idle(self: &Arc<Self>, ctx: &Context, guild: u64) {
+        self.cancel_idle(guild).await;
+        let seq = self.next_seq();
+        let weak = Arc::downgrade(self);
+        let ctx = ctx.clone();
+
+        let handle = tokio::spawn(async move {
+            sleep(config::IDLE_LEAVE_DELAY).await;
+
+            let Some(state) = weak.upgrade() else {
+                return;
+            };
+            let current = state
+                .timers
+                .lock()
+                .await
+                .get(&guild)
+                .is_some_and(|(generation, _)| *generation == seq);
+            if !current {
+                return;
+            }
+
+            let empty = state
+                .queues
+                .lock()
+                .await
+                .get(&guild)
+                .is_none_or(GuildQueue::is_empty);
+            if !empty {
+                return;
+            }
+
+            if let Some(manager) = songbird::get(&ctx).await
+                && let Err(error) = manager.leave(GuildId::new(guild)).await
+            {
+                warn!("Gagal keluar dari kanal suara: {error}");
+            }
+            state.queues.lock().await.remove(&guild);
+            state.playing.lock().await.remove(&guild);
+            state.channels.lock().await.remove(&guild);
+            state.timers.lock().await.remove(&guild);
+        });
+
+        self.timers.lock().await.insert(guild, (seq, handle));
+    }
+
+    pub async fn channel(&self, guild: u64) -> Option<ChannelId> {
+        self.channels.lock().await.get(&guild).copied()
+    }
+
+    pub async fn is_playing(&self, guild: u64) -> bool {
+        self.playing.lock().await.contains_key(&guild)
+    }
+
+    pub async fn handle(&self, guild: u64) -> Option<TrackHandle> {
+        self.playing
+            .lock()
+            .await
+            .get(&guild)
+            .map(|playing| playing.handle.clone())
+    }
+
+    pub async fn forget(self: &Arc<Self>, ctx: &Context, guild: u64) {
+        self.cancel_idle(guild).await;
+        self.playing.lock().await.remove(&guild);
+        self.channels.lock().await.remove(&guild);
+        self.queues.lock().await.remove(&guild);
+        if let Some(manager) = songbird::get(ctx).await {
+            let _ = manager.leave(GuildId::new(guild)).await;
+        }
+    }
+
+    pub async fn stop(self: &Arc<Self>, ctx: &Context, guild: u64) {
+        self.playing.lock().await.remove(&guild);
+        if let Some(manager) = songbird::get(ctx).await
+            && let Some(call) = manager.get(GuildId::new(guild))
+        {
+            call.lock().await.stop();
+        }
+    }
+}
+
+pub async fn resolve(
+    state: &Arc<Shared>,
+    query: &str,
+    requested_by: u64,
+) -> Result<QueuedTrack, String> {
+    let (title, url, duration) = if is_url(query) {
+        let mut source =
+            YoutubeDl::new(state.http.clone(), query.to_string()).user_args(state.ytdl_args());
+        let results = source
+            .query(1)
+            .await
+            .map_err(|error| format!("Gagal mengambil lagu: {error}"))?;
+        let first = results.into_iter().next().ok_or("Lagu tidak ditemukan.")?;
+        (
+            first.title.unwrap_or_else(|| query.to_string()),
+            first.webpage_url.unwrap_or_else(|| query.to_string()),
+            first.duration.map(Duration::from_secs_f64),
+        )
+    } else {
+        let mut source = YoutubeDl::new_search(state.http.clone(), query.to_string())
+            .user_args(state.ytdl_args());
+        let first = source
+            .search(Some(1))
+            .await
+            .map_err(|error| format!("Gagal mencari lagu: {error}"))?
+            .next()
+            .ok_or("Lagu tidak ditemukan.")?;
+        (
+            first.title.unwrap_or_else(|| query.to_string()),
+            first.source_url.ok_or("Lagu tidak memiliki URL.")?,
+            first.duration,
+        )
+    };
+
+    Ok(QueuedTrack {
+        title,
+        url,
+        requested_by,
+        duration,
+    })
+}
+
+fn is_url(query: &str) -> bool {
+    query.starts_with("http://") || query.starts_with("https://")
+}
+
+impl Shared {
+    /// Advances the guild queue and plays the resulting track.
+    ///
+    /// A fresh `YoutubeDl` is built for every play: resolved stream URLs expire.
+    pub async fn play(
+        self: &Arc<Self>,
+        ctx: &Context,
+        guild: u64,
+        channel: ChannelId,
+        track: QueuedTrack,
+    ) -> Result<(), String> {
+        self.cancel_idle(guild).await;
+        let manager = songbird::get(ctx)
+            .await
+            .ok_or("Pengelola suara belum siap.")?;
+        let seq = self.next_seq();
+        let input: Input = YoutubeDl::new(self.http.clone(), track.url.clone())
+            .user_args(self.ytdl_args())
+            .into();
+
+        let call = manager
+            .join(GuildId::new(guild), channel)
+            .await
+            .map_err(|error| format!("Gagal bergabung ke kanal suara: {error}"))?;
+        let handle = {
+            let mut call = call.lock().await;
+            call.deafen(true)
+                .await
+                .map_err(|error| format!("Gagal mengaktifkan mode deafen: {error}"))?;
+            call.play(Track::from(input))
+        };
+
+        let ended = TrackEnded {
+            state: Arc::clone(self),
+            ctx: ctx.clone(),
+            guild,
+            seq,
+            failed: false,
+        };
+        let errored = TrackEnded {
+            failed: true,
+            ..ended.clone()
+        };
+        let _ = handle.add_event(Event::Track(TrackEvent::End), ended);
+        let _ = handle.add_event(Event::Track(TrackEvent::Error), errored);
+
+        self.channels.lock().await.insert(guild, channel);
+        self.playing.lock().await.insert(guild, Playing { seq, handle });
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+struct TrackEnded {
+    state: Arc<Shared>,
+    ctx: Context,
+    guild: u64,
+    seq: u64,
+    failed: bool,
+}
+
+#[async_trait]
+impl EventHandler for TrackEnded {
+    async fn act(&self, _ctx: &EventContext<'_>) -> Option<Event> {
+        let current = self
+            .state
+            .playing
+            .lock()
+            .await
+            .get(&self.guild)
+            .is_some_and(|playing| playing.seq == self.seq);
+        if !current {
+            return Some(Event::Cancel);
+        }
+
+        let next = {
+            let mut queues = self.state.queues.lock().await;
+            queues.get_mut(&self.guild).and_then(GuildQueue::next)
+        };
+
+        let state = Arc::clone(&self.state);
+        let ctx = self.ctx.clone();
+        let guild = self.guild;
+        let failed = self.failed;
+        tokio::spawn(async move {
+            if let Some(track) = next
+                && let Some(channel) = state.channel(guild).await
+            {
+                if let Err(error) = state.play(&ctx, guild, channel, track).await {
+                    error!("Gagal memutar lagu berikutnya: {error}");
+                    state.start_idle(&ctx, guild).await;
+                }
+                return;
+            }
+            if failed {
+                warn!("Lagu berhenti karena error di guild {guild}");
+            }
+            state.start_idle(&ctx, guild).await;
+        });
+
+        Some(Event::Cancel)
+    }
+}
