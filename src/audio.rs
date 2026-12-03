@@ -22,7 +22,7 @@ use tokio::{
     task::JoinHandle,
     time::sleep,
 };
-use tracing::{error, warn};
+use tracing::{error, info, warn};
 
 use crate::{
     config::{self, Config},
@@ -205,7 +205,6 @@ impl Shared {
             },
         }
     }
-
     pub async fn forget(self: &Arc<Self>, ctx: &Context, guild: u64) {
         self.cancel_idle(guild).await;
         self.playing.lock().await.remove(&guild);
@@ -214,6 +213,35 @@ impl Shared {
         if let Some(manager) = songbird::get(ctx).await {
             let _ = manager.leave(GuildId::new(guild)).await;
         }
+    }
+
+    /// Forget the guild unless a playback start owns it.
+    ///
+    /// The voice state is re-read from the cache under the gate, so a start
+    /// that completed while this waited is never wiped. The gate stays held
+    /// across `manager.leave`: releasing it first would let a concurrent start
+    /// register a track that this leave then kills.
+    pub async fn forget_unless_active(self: &Arc<Self>, ctx: &Context, guild: u64) {
+        let _gate = self.gate(guild).await;
+        if self.playback(guild).await.is_active() && bot_in_voice(ctx, guild) {
+            return;
+        }
+        self.forget(ctx, guild).await;
+    }
+
+    /// Cancel the idle timer when the bot's channel still has a listener, or
+    /// forget the guild when it is empty. Re-checked under the gate.
+    pub async fn forget_if_empty(self: &Arc<Self>, ctx: &Context, guild: u64) {
+        let _gate = self.gate(guild).await;
+        let Some(channel) = self.channel(guild).await else {
+            return;
+        };
+        if has_listener(ctx, guild, channel) {
+            self.cancel_idle(guild).await;
+            return;
+        }
+        info!("Kanal suara kosong, Rustify keluar dari guild {guild}");
+        self.forget(ctx, guild).await;
     }
 
     pub async fn stop(self: &Arc<Self>, ctx: &Context, guild: u64) {
@@ -270,6 +298,28 @@ pub async fn resolve(
 
 fn is_url(query: &str) -> bool {
     query.starts_with("http://") || query.starts_with("https://")
+}
+
+/// Whether the cache still shows the bot connected to a voice channel.
+fn bot_in_voice(ctx: &Context, guild: u64) -> bool {
+    let bot = ctx.cache.current_user().id;
+    ctx.cache.guild(GuildId::new(guild)).is_some_and(|guild| {
+        guild
+            .voice_states
+            .get(&bot)
+            .is_some_and(|state| state.channel_id.is_some())
+    })
+}
+
+/// Whether any non-bot user sits in `channel`.
+fn has_listener(ctx: &Context, guild: u64, channel: ChannelId) -> bool {
+    let bot = ctx.cache.current_user().id;
+    ctx.cache.guild(GuildId::new(guild)).is_some_and(|guild| {
+        guild
+            .voice_states
+            .values()
+            .any(|state| state.user_id != bot && state.channel_id == Some(channel))
+    })
 }
 
 impl Shared {

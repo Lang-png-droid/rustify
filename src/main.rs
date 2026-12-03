@@ -48,26 +48,11 @@ impl EventHandler for Handler {
         let bot = ctx.cache.current_user().id;
 
         if new.user_id == bot && new.channel_id.is_none() {
-            self.state.forget(&ctx, guild_id).await;
+            self.state.forget_unless_active(&ctx, guild_id).await;
             return;
         }
 
-        let Some(channel) = self.state.channel(guild_id).await else {
-            return;
-        };
-        let occupied = ctx.cache.guild(guild).is_some_and(|guild| {
-            guild
-                .voice_states
-                .values()
-                .any(|state| state.user_id != bot && state.channel_id == Some(channel))
-        });
-
-        if occupied {
-            self.state.cancel_idle(guild_id).await;
-        } else {
-            info!("Kanal suara kosong, Rustify keluar dari guild {guild_id}");
-            self.state.forget(&ctx, guild_id).await;
-        }
+        self.state.forget_if_empty(&ctx, guild_id).await;
     }
 }
 
