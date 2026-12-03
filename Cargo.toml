@@ -1,0 +1,27 @@
+[package]
+name = "rustify"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+dotenvy = "0.15"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+serenity = { version = "0.12.5", default-features = false, features = [
+    "client",
+    "gateway",
+    "model",
+    "http",
+    "cache",
+    "voice",
+    "rustls_backend"
+] }
+songbird = "0.6.1"
+symphonia = { version = "0.5", features = ["aac", "mp3", "isomp4"] }
+tokio = { version = "1", features = [
+    "macros",
+    "rt-multi-thread",
+    "sync",
+    "time"
+] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
