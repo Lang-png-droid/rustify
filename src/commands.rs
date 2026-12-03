@@ -9,7 +9,7 @@ use tracing::error;
 
 use crate::{
     audio::Shared,
-    queue::{GuildQueue, QueueError, MAX_DURATION, MAX_TRACKS},
+    queue::{QueueError, MAX_DURATION, MAX_TRACKS},
 };
 
 pub fn builders() -> Vec<CreateCommand> {
@@ -177,29 +177,13 @@ async fn play(
         Err(message) => return edit(ctx, command, message).await,
     };
 
-    let playing = state.is_playing(guild).await;
-    let push = {
-        let mut queues = state.queues.lock().await;
-        queues
-            .entry(guild)
-            .or_insert_with(GuildQueue::new)
-            .push(track)
-    };
-    let message = match push {
-        Ok(()) if playing => "Lagu ditambahkan ke antrian.".to_string(),
-        Ok(()) => {
-            state.cancel_idle(guild).await;
-            let next = {
-                let mut queues = state.queues.lock().await;
-                queues.get_mut(&guild).and_then(GuildQueue::next)
-            };
-            match next {
-                Some(track) => match state.play(ctx, guild, channel, track).await {
-                    Ok(()) => "Lagu diputar.".to_string(),
-                    Err(error) => format!("Gagal memutar lagu: {error}"),
-                },
-                None => "Antrian kosong.".to_string(),
-            }
+    state.cancel_idle(guild).await;
+    let enqueued = state.enqueue(guild, track).await;
+    let message = match enqueued {
+        Ok(None) => "Lagu ditambahkan ke antrian.".to_string(),
+        Ok(Some(track)) => match state.play(ctx, guild, channel, track).await {
+            Ok(()) => "Lagu diputar.".to_string(),
+            Err(error) => format!("Gagal memutar lagu: {error}"),
         },
         Err(QueueError::Full) => format!("Antrian penuh, maksimal {MAX_TRACKS} lagu."),
         Err(QueueError::TrackTooLong) => format!(
@@ -251,15 +235,20 @@ async fn skip(
         Ok(channel) => channel,
         Err(message) => return reply(ctx, command, message, true).await,
     };
-    let next = {
-        let mut queues = state.queues.lock().await;
-        queues.get_mut(&guild).and_then(GuildQueue::skip)
-    };
-    let Some(next) = next else {
+    let has_pending = state
+        .queues
+        .lock()
+        .await
+        .get(&guild)
+        .is_some_and(|queue| queue.pending().next().is_some());
+    if !has_pending {
         return reply(ctx, command, "Tidak ada lagu berikutnya.", true).await;
-    };
+    }
 
     state.stop(ctx, guild).await;
+    let Some(next) = state.skip(guild).await else {
+        return reply(ctx, command, "Tidak ada lagu berikutnya.", true).await;
+    };
     let message = match state.play(ctx, guild, channel, next).await {
         Ok(()) => "Lagu dilewati.".to_string(),
         Err(error) => format!("Gagal memutar lagu berikutnya: {error}"),

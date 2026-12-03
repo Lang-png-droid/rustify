@@ -22,7 +22,7 @@ use tracing::{error, warn};
 
 use crate::{
     config::{self, Config},
-    queue::{GuildQueue, QueuedTrack},
+    queue::{GuildQueue, QueueError, QueuedTrack},
 };
 
 struct Playing {
@@ -122,8 +122,45 @@ impl Shared {
         self.channels.lock().await.get(&guild).copied()
     }
 
-    pub async fn is_playing(&self, guild: u64) -> bool {
-        self.playing.lock().await.contains_key(&guild)
+    /// Push a track, taking it for playback only when the guild is idle.
+    ///
+    /// The queue lock serialises this against `advance`, so a track that just
+    /// finished can never be played twice and a new track is never stranded.
+    pub async fn enqueue(
+        &self,
+        guild: u64,
+        track: QueuedTrack,
+    ) -> Result<Option<QueuedTrack>, QueueError> {
+        let mut queues = self.queues.lock().await;
+        let queue = queues.entry(guild).or_insert_with(GuildQueue::new);
+        queue.push(track)?;
+        if queue.current().is_some() || self.playing.lock().await.contains_key(&guild) {
+            return Ok(None);
+        }
+        Ok(queue.next())
+    }
+
+    /// Drop a finished track's generation and take the next queued track.
+    ///
+    /// Clearing `playing` here (guarded by `seq`) keeps `/pause`, `/resume` and
+    /// `/play` from acting on a finished handle during the idle grace window.
+    pub async fn advance(&self, guild: u64, seq: u64) -> Option<QueuedTrack> {
+        let mut queues = self.queues.lock().await;
+        {
+            let mut playing = self.playing.lock().await;
+            if playing.get(&guild).is_some_and(|entry| entry.seq == seq) {
+                playing.remove(&guild);
+            }
+        }
+        queues.get_mut(&guild).and_then(GuildQueue::next)
+    }
+
+    pub async fn skip(&self, guild: u64) -> Option<QueuedTrack> {
+        self.queues
+            .lock()
+            .await
+            .get_mut(&guild)
+            .and_then(GuildQueue::skip)
     }
 
     pub async fn handle(&self, guild: u64) -> Option<TrackHandle> {
@@ -275,10 +312,7 @@ impl EventHandler for TrackEnded {
             return Some(Event::Cancel);
         }
 
-        let next = {
-            let mut queues = self.state.queues.lock().await;
-            queues.get_mut(&self.guild).and_then(GuildQueue::next)
-        };
+        let next = self.state.advance(self.guild, self.seq).await;
 
         let state = Arc::clone(&self.state);
         let ctx = self.ctx.clone();
