@@ -320,14 +320,16 @@ async fn stop(
         return reply(ctx, command, "Kamu tidak memiliki izin untuk menghentikan lagu.", true).await;
     }
     {
+        let _gate = state.gate(guild).await;
         let mut queues = state.queues.lock().await;
         if let Some(queue) = queues.get_mut(&guild) {
             queue.clear();
         }
         queues.remove(&guild);
+        drop(queues);
+        state.stop(ctx, guild).await;
+        state.start_idle(ctx, guild).await;
     }
-    state.stop(ctx, guild).await;
-    state.start_idle(ctx, guild).await;
     reply(ctx, command, "Pemutaran dihentikan dan antrian dikosongkan.", false).await
 }
 
@@ -343,6 +345,9 @@ async fn leave(
     if !is_dj(command, state) {
         return reply(ctx, command, "Kamu tidak memiliki izin untuk mengeluarkan bot.", true).await;
     }
-    state.forget(ctx, guild).await;
+    {
+        let _gate = state.gate(guild).await;
+        state.forget(ctx, guild).await;
+    }
     reply(ctx, command, "Rustify telah keluar dari kanal suara.", false).await
 }

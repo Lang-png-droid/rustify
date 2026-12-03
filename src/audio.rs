@@ -103,6 +103,9 @@ impl Shared {
             let Some(state) = weak.upgrade() else {
                 return;
             };
+            // Never hold the gate while sleeping: take it only for the final
+            // checks and the cleanup, so a start cannot slip in between.
+            let _gate = state.gate(guild).await;
             let current = state
                 .timers
                 .lock()
@@ -112,7 +115,12 @@ impl Shared {
             if !current {
                 return;
             }
-
+            // Our generation is registered, so drop the entry on every path: a
+            // later `cancel_idle` must never abort this finished task.
+            state.timers.lock().await.remove(&guild);
+            if state.playback(guild).await.is_active() {
+                return;
+            }
             let empty = state
                 .queues
                 .lock()
@@ -131,7 +139,6 @@ impl Shared {
             state.queues.lock().await.remove(&guild);
             state.playing.lock().await.remove(&guild);
             state.channels.lock().await.remove(&guild);
-            state.timers.lock().await.remove(&guild);
         });
 
         self.timers.lock().await.insert(guild, (seq, handle));
