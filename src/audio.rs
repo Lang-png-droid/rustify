@@ -17,7 +17,11 @@ use songbird::{
     input::YoutubeDl,
     tracks::{Track, TrackHandle},
 };
-use tokio::{sync::Mutex, task::JoinHandle, time::sleep};
+use tokio::{
+    sync::{Mutex, OwnedMutexGuard},
+    task::JoinHandle,
+    time::sleep,
+};
 use tracing::{error, warn};
 
 use crate::{
@@ -30,6 +34,19 @@ struct Playing {
     handle: Option<TrackHandle>,
 }
 
+pub enum Playback {
+    Idle,
+    Preparing,
+    Playing(TrackHandle),
+}
+
+impl Playback {
+    /// Whether some generation owns the guild, playing or still starting.
+    pub fn is_active(&self) -> bool {
+        !matches!(self, Self::Idle)
+    }
+}
+
 pub struct Shared {
     pub config: Arc<Config>,
     pub http: Client,
@@ -37,6 +54,7 @@ pub struct Shared {
     channels: Mutex<HashMap<u64, ChannelId>>,
     playing: Mutex<HashMap<u64, Playing>>,
     timers: Mutex<HashMap<u64, (u64, JoinHandle<()>)>>,
+    starts: Mutex<HashMap<u64, Arc<Mutex<()>>>>,
     seq: AtomicU64,
 }
 
@@ -49,6 +67,7 @@ impl Shared {
             channels: Mutex::new(HashMap::new()),
             playing: Mutex::new(HashMap::new()),
             timers: Mutex::new(HashMap::new()),
+            starts: Mutex::new(HashMap::new()),
             seq: AtomicU64::new(0),
         })
     }
@@ -162,12 +181,22 @@ impl Shared {
             .and_then(GuildQueue::skip)
     }
 
-    pub async fn handle(&self, guild: u64) -> Option<TrackHandle> {
-        self.playing
-            .lock()
-            .await
-            .get(&guild)
-            .and_then(|playing| playing.handle.clone())
+    /// Serialises playback starts for one guild.
+    /// The map is never pruned: a guild entry is a pointer-sized pair, and
+    /// removing it while another caller holds the guard would break the gate.
+    pub async fn gate(&self, guild: u64) -> OwnedMutexGuard<()> {
+        let gate = Arc::clone(self.starts.lock().await.entry(guild).or_default());
+        gate.lock_owned().await
+    }
+
+    pub async fn playback(&self, guild: u64) -> Playback {
+        match self.playing.lock().await.get(&guild) {
+            None => Playback::Idle,
+            Some(playing) => match &playing.handle {
+                Some(handle) => Playback::Playing(handle.clone()),
+                None => Playback::Preparing,
+            },
+        }
     }
 
     pub async fn forget(self: &Arc<Self>, ctx: &Context, guild: u64) {
@@ -313,47 +342,38 @@ struct TrackEnded {
 #[async_trait]
 impl EventHandler for TrackEnded {
     async fn act(&self, _ctx: &EventContext<'_>) -> Option<Event> {
-        let current = self
-            .state
-            .playing
-            .lock()
-            .await
-            .get(&self.guild)
-            .is_some_and(|playing| playing.seq == self.seq);
-        if !current {
-            return Some(Event::Cancel);
-        }
-
-        let next = self.state.advance(self.guild, self.seq).await;
-        if next.is_none() && self.state.playing.lock().await.contains_key(&self.guild) {
-            // A newer generation owns the guild: this End is stale, so leave the
-            // idle timer alone.
-            return Some(Event::Cancel);
-        }
-
         let state = Arc::clone(&self.state);
         let ctx = self.ctx.clone();
         let guild = self.guild;
+        let seq = self.seq;
         let failed = self.failed;
         tokio::spawn(async move {
-            if let Some(track) = next {
-                let channel = state.channel(guild).await;
-                let played = match channel {
-                    Some(channel) => state.play(&ctx, guild, channel, track).await,
-                    None => Err("Kanal suara tidak diketahui.".to_string()),
-                };
-                if let Err(error) = played {
-                    // The queue already advanced; a failed play would strand an
-                    // unplayable current track, so drop the whole guild state.
-                    error!("Gagal memutar lagu berikutnya: {error}");
-                    state.forget(&ctx, guild).await;
+            // Same gate as `/play` and `/skip`: only one start per guild.
+            let _gate = state.gate(guild).await;
+            let next = state.advance(guild, seq).await;
+            let Some(track) = next else {
+                if state.playback(guild).await.is_active() {
+                    // A newer generation owns the guild: leave its timer alone.
+                    return;
                 }
+                if failed {
+                    warn!("Lagu berhenti karena error di guild {guild}");
+                }
+                state.start_idle(&ctx, guild).await;
                 return;
+            };
+
+            let channel = state.channel(guild).await;
+            let played = match channel {
+                Some(channel) => state.play(&ctx, guild, channel, track).await,
+                None => Err("Kanal suara tidak diketahui.".to_string()),
+            };
+            if let Err(error) = played {
+                // The queue already advanced; a failed play would strand an
+                // unplayable current track, so drop the whole guild state.
+                error!("Gagal memutar lagu berikutnya: {error}");
+                state.forget(&ctx, guild).await;
             }
-            if failed {
-                warn!("Lagu berhenti karena error di guild {guild}");
-            }
-            state.start_idle(&ctx, guild).await;
         });
 
         Some(Event::Cancel)

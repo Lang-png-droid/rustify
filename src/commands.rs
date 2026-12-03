@@ -8,7 +8,7 @@ use serenity::all::{
 use tracing::error;
 
 use crate::{
-    audio::Shared,
+    audio::{Playback, Shared},
     queue::{QueueError, MAX_DURATION, MAX_TRACKS},
 };
 
@@ -177,22 +177,24 @@ async fn play(
         Err(message) => return edit(ctx, command, message).await,
     };
 
-    state.cancel_idle(guild).await;
-    let enqueued = state.enqueue(guild, track).await;
-    let message = match enqueued {
-        Ok(None) => "Lagu ditambahkan ke antrian.".to_string(),
-        Ok(Some(track)) => match state.play(ctx, guild, channel, track).await {
-            Ok(()) => "Lagu diputar.".to_string(),
-            Err(error) => {
-                state.forget(ctx, guild).await;
-                format!("Gagal memutar lagu: {error}")
-            }
-        },
-        Err(QueueError::Full) => format!("Antrian penuh, maksimal {MAX_TRACKS} lagu."),
-        Err(QueueError::TrackTooLong) => format!(
-            "Lagu terlalu panjang, maksimal {} menit.",
-            MAX_DURATION.as_secs() / 60
-        ),
+    let message = {
+        let _gate = state.gate(guild).await;
+        state.cancel_idle(guild).await;
+        match state.enqueue(guild, track).await {
+            Ok(None) => "Lagu ditambahkan ke antrian.".to_string(),
+            Ok(Some(track)) => match state.play(ctx, guild, channel, track).await {
+                Ok(()) => "Lagu diputar.".to_string(),
+                Err(error) => {
+                    state.forget(ctx, guild).await;
+                    format!("Gagal memutar lagu: {error}")
+                }
+            },
+            Err(QueueError::Full) => format!("Antrian penuh, maksimal {MAX_TRACKS} lagu."),
+            Err(QueueError::TrackTooLong) => format!(
+                "Lagu terlalu panjang, maksimal {} menit.",
+                MAX_DURATION.as_secs() / 60
+            ),
+        }
     };
     edit(ctx, command, message).await
 }
@@ -238,28 +240,34 @@ async fn skip(
         Ok(channel) => channel,
         Err(message) => return reply(ctx, command, message, true).await,
     };
-    let has_pending = state
-        .queues
-        .lock()
-        .await
-        .get(&guild)
-        .is_some_and(|queue| queue.pending().next().is_some());
-    if !has_pending {
-        return reply(ctx, command, "Tidak ada lagu berikutnya.", true).await;
-    }
-
-    state.stop(ctx, guild).await;
-    let Some(next) = state.skip(guild).await else {
-        return reply(ctx, command, "Tidak ada lagu berikutnya.", true).await;
-    };
-    let message = match state.play(ctx, guild, channel, next).await {
-        Ok(()) => "Lagu dilewati.".to_string(),
-        Err(error) => {
-            state.forget(ctx, guild).await;
-            format!("Gagal memutar lagu berikutnya: {error}")
+    let message = {
+        let _gate = state.gate(guild).await;
+        let has_pending = state
+            .queues
+            .lock()
+            .await
+            .get(&guild)
+            .is_some_and(|queue| queue.pending().next().is_some());
+        if !has_pending {
+            None
+        } else {
+            state.stop(ctx, guild).await;
+            match state.skip(guild).await {
+                None => None,
+                Some(next) => Some(match state.play(ctx, guild, channel, next).await {
+                    Ok(()) => "Lagu dilewati.".to_string(),
+                    Err(error) => {
+                        state.forget(ctx, guild).await;
+                        format!("Gagal memutar lagu berikutnya: {error}")
+                    }
+                }),
+            }
         }
     };
-    reply(ctx, command, message, false).await
+    match message {
+        Some(message) => reply(ctx, command, message, false).await,
+        None => reply(ctx, command, "Tidak ada lagu berikutnya.", true).await,
+    }
 }
 
 async fn toggle(
@@ -275,8 +283,20 @@ async fn toggle(
     if let Err(message) = voice_access(ctx, command).await {
         return reply(ctx, command, message, true).await;
     }
-    let Some(handle) = state.handle(guild).await else {
-        return reply(ctx, command, "Tidak ada lagu yang sedang diputar.", true).await;
+    let handle = match state.playback(guild).await {
+        Playback::Idle => {
+            return reply(ctx, command, "Tidak ada lagu yang sedang diputar.", true).await;
+        },
+        Playback::Preparing => {
+            return reply(
+                ctx,
+                command,
+                "Lagu sedang disiapkan, coba lagi sebentar.",
+                true,
+            )
+            .await;
+        },
+        Playback::Playing(handle) => handle,
     };
     let result = if pause { handle.pause() } else { handle.play() };
     let message = match result {
