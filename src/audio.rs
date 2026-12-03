@@ -13,8 +13,8 @@ use serenity::{
     async_trait,
 };
 use songbird::{
-    events::{Event, EventContext, EventHandler, TrackEvent},
-    input::{Input, YoutubeDl},
+    events::{Event, EventContext, EventData, EventHandler, TrackEvent},
+    input::YoutubeDl,
     tracks::{Track, TrackHandle},
 };
 use tokio::{sync::Mutex, task::JoinHandle, time::sleep};
@@ -27,7 +27,7 @@ use crate::{
 
 struct Playing {
     seq: u64,
-    handle: TrackHandle,
+    handle: Option<TrackHandle>,
 }
 
 pub struct Shared {
@@ -142,16 +142,15 @@ impl Shared {
 
     /// Drop a finished track's generation and take the next queued track.
     ///
-    /// Clearing `playing` here (guarded by `seq`) keeps `/pause`, `/resume` and
-    /// `/play` from acting on a finished handle during the idle grace window.
+    /// Both locks are held while the generation is checked: a stale End must
+    /// not consume a newer track's queue slot.
     pub async fn advance(&self, guild: u64, seq: u64) -> Option<QueuedTrack> {
         let mut queues = self.queues.lock().await;
-        {
-            let mut playing = self.playing.lock().await;
-            if playing.get(&guild).is_some_and(|entry| entry.seq == seq) {
-                playing.remove(&guild);
-            }
+        let mut playing = self.playing.lock().await;
+        if playing.get(&guild).is_none_or(|entry| entry.seq != seq) {
+            return None;
         }
+        playing.remove(&guild);
         queues.get_mut(&guild).and_then(GuildQueue::next)
     }
 
@@ -168,7 +167,7 @@ impl Shared {
             .lock()
             .await
             .get(&guild)
-            .map(|playing| playing.handle.clone())
+            .and_then(|playing| playing.handle.clone())
     }
 
     pub async fn forget(self: &Arc<Self>, ctx: &Context, guild: u64) {
@@ -253,21 +252,9 @@ impl Shared {
             .await
             .ok_or("Pengelola suara belum siap.")?;
         let seq = self.next_seq();
-        let input: Input = YoutubeDl::new(self.http.clone(), track.url.clone())
-            .user_args(self.ytdl_args())
-            .into();
-
-        let call = manager
-            .join(GuildId::new(guild), channel)
-            .await
-            .map_err(|error| format!("Gagal bergabung ke kanal suara: {error}"))?;
-        let handle = {
-            let mut call = call.lock().await;
-            call.deafen(true)
-                .await
-                .map_err(|error| format!("Gagal mengaktifkan mode deafen: {error}"))?;
-            call.play(Track::from(input))
-        };
+        let mut song = Track::from(
+            YoutubeDl::new(self.http.clone(), track.url.clone()).user_args(self.ytdl_args()),
+        );
 
         let ended = TrackEnded {
             state: Arc::clone(self),
@@ -280,11 +267,36 @@ impl Shared {
             failed: true,
             ..ended.clone()
         };
-        let _ = handle.add_event(Event::Track(TrackEvent::End), ended);
-        let _ = handle.add_event(Event::Track(TrackEvent::Error), errored);
+        // `Call::play` hands this store to the driver, so handlers added before
+        // playback still see an End/Error fired on the very first tick.
+        song.events
+            .add_event(EventData::new(Event::Track(TrackEvent::End), ended), Duration::ZERO);
+        song.events.add_event(
+            EventData::new(Event::Track(TrackEvent::Error), errored),
+            Duration::ZERO,
+        );
 
+        let call = manager
+            .join(GuildId::new(guild), channel)
+            .await
+            .map_err(|error| format!("Gagal bergabung ke kanal suara: {error}"))?;
+        let mut call = call.lock().await;
+        call.deafen(true)
+            .await
+            .map_err(|error| format!("Gagal mengaktifkan mode deafen: {error}"))?;
+        // Register the generation first: the track can end before `play` returns.
+        self.playing
+            .lock()
+            .await
+            .insert(guild, Playing { seq, handle: None });
+        let handle = call.play(song);
+        if let Some(entry) = self.playing.lock().await.get_mut(&guild)
+            && entry.seq == seq
+        {
+            entry.handle = Some(handle);
+        }
+        drop(call);
         self.channels.lock().await.insert(guild, channel);
-        self.playing.lock().await.insert(guild, Playing { seq, handle });
         Ok(())
     }
 }
@@ -313,18 +325,28 @@ impl EventHandler for TrackEnded {
         }
 
         let next = self.state.advance(self.guild, self.seq).await;
+        if next.is_none() && self.state.playing.lock().await.contains_key(&self.guild) {
+            // A newer generation owns the guild: this End is stale, so leave the
+            // idle timer alone.
+            return Some(Event::Cancel);
+        }
 
         let state = Arc::clone(&self.state);
         let ctx = self.ctx.clone();
         let guild = self.guild;
         let failed = self.failed;
         tokio::spawn(async move {
-            if let Some(track) = next
-                && let Some(channel) = state.channel(guild).await
-            {
-                if let Err(error) = state.play(&ctx, guild, channel, track).await {
+            if let Some(track) = next {
+                let channel = state.channel(guild).await;
+                let played = match channel {
+                    Some(channel) => state.play(&ctx, guild, channel, track).await,
+                    None => Err("Kanal suara tidak diketahui.".to_string()),
+                };
+                if let Err(error) = played {
+                    // The queue already advanced; a failed play would strand an
+                    // unplayable current track, so drop the whole guild state.
                     error!("Gagal memutar lagu berikutnya: {error}");
-                    state.start_idle(&ctx, guild).await;
+                    state.forget(&ctx, guild).await;
                 }
                 return;
             }

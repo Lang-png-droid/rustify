@@ -183,7 +183,10 @@ async fn play(
         Ok(None) => "Lagu ditambahkan ke antrian.".to_string(),
         Ok(Some(track)) => match state.play(ctx, guild, channel, track).await {
             Ok(()) => "Lagu diputar.".to_string(),
-            Err(error) => format!("Gagal memutar lagu: {error}"),
+            Err(error) => {
+                state.forget(ctx, guild).await;
+                format!("Gagal memutar lagu: {error}")
+            }
         },
         Err(QueueError::Full) => format!("Antrian penuh, maksimal {MAX_TRACKS} lagu."),
         Err(QueueError::TrackTooLong) => format!(
@@ -251,7 +254,10 @@ async fn skip(
     };
     let message = match state.play(ctx, guild, channel, next).await {
         Ok(()) => "Lagu dilewati.".to_string(),
-        Err(error) => format!("Gagal memutar lagu berikutnya: {error}"),
+        Err(error) => {
+            state.forget(ctx, guild).await;
+            format!("Gagal memutar lagu berikutnya: {error}")
+        }
     };
     reply(ctx, command, message, false).await
 }
