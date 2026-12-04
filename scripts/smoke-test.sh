@@ -169,7 +169,7 @@ ask 5 '/pause' 'Jalankan /pause. Harapkan: "Lagu dijeda."'
 ask 6 '/resume' 'Jalankan /resume. Harapkan: "Lagu dilanjutkan."'
 ask 7 '/skip' 'Jalankan /skip. Harapkan: "Lagu dilewati." lalu lagu #2 diputar.'
 ask 8 '/play URL YouTube' 'Jalankan /play <URL YouTube>. Harapkan: "Lagu ditambahkan ke antrian."'
-ask 9 '/stop' 'Jalankan /stop. Harapkan: "Pemutaran dihentikan dan antrian dikosongkan."'
+ask 9 '/stop' 'Jalankan /stop. Harapkan: "Pemutaran dihentikan dan antrian dikosongkan." (butuh DJ/Manage Server).'
 
 printf '\nMenunggu 6 detik untuk auto-leave...\n'
 sleep 6
