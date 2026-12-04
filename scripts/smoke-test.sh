@@ -133,6 +133,7 @@ if [ -z "${GUILD_ID:-}" ]; then
 fi
 command -v yt-dlp >/dev/null 2>&1 || die 'yt-dlp tidak ada di PATH.'
 yt-dlp --version >/dev/null 2>&1 || die 'yt-dlp --version gagal.'
+printf 'Catatan: yt-dlp butuh JavaScript runtime untuk sebagian format YouTube; jika /play melaporkan "Requested format is not available", pasang Deno atau atur --js-runtimes.\n'
 if ! command -v cmake >/dev/null 2>&1; then
   export CMAKE='C:\Users\USER\scoop\apps\cmake\current\bin\cmake.exe'
 fi
@@ -162,20 +163,20 @@ done
 printf 'Bot siap. Pastikan akunmu ada di guild uji dan berada di kanal suara.\n'
 
 ask 1 '/ping' 'Jalankan /ping di Discord. Harapkan: "Pong! Rustify masih hidup."'
-ask 2 '/play keyword #1' 'Gabung kanal suara, lalu /play <judul lagu #1>. Harapkan: "Lagu diputar."'
-ask 3 '/play keyword #2 (antrian)' 'Jalankan /play <judul lagu #2>. Harapkan: "Lagu ditambahkan ke antrian."'
+ask 2 '/play keyword #1' 'Gabung kanal suara, lalu /play daft punk get lucky. Harapkan: "Lagu diputar."'
+ask 3 '/play keyword #2 (antrian)' 'Jalankan /play get lucky daft punk. Harapkan: "Lagu ditambahkan ke antrian."'
 ask 4 '/queue' 'Jalankan /queue. Harapkan: lagu #1 sedang diputar dan lagu #2 di antrean.'
 ask 5 '/pause' 'Jalankan /pause. Harapkan: "Lagu dijeda."'
 ask 6 '/resume' 'Jalankan /resume. Harapkan: "Lagu dilanjutkan."'
 ask 7 '/skip' 'Jalankan /skip. Harapkan: "Lagu dilewati." lalu lagu #2 diputar.'
-ask 8 '/play URL YouTube' 'Jalankan /play <URL YouTube>. Harapkan: "Lagu ditambahkan ke antrian."'
+ask 8 '/play URL YouTube' 'Jalankan /play https://www.youtube.com/watch?v=dQw4w9WgXcQ. Harapkan: "Lagu ditambahkan ke antrian."'
 ask 9 '/stop' 'Jalankan /stop. Harapkan: "Pemutaran dihentikan dan antrian dikosongkan." (butuh DJ/Manage Server).'
 
 printf '\nMenunggu 6 detik untuk auto-leave...\n'
 sleep 6
 ask 10 'Auto-leave (±6 detik)' 'Bot harus sudah keluar dari kanal suara setelah idle 5 detik.'
 
-ask 11 'Gabung lagi + /leave' 'Gabung kanal suara, /play <judul lagu>, lalu /leave (butuh DJ/Manage Server). Harapkan: "Rustify telah keluar dari kanal suara."'
+ask 11 'Gabung lagi + /leave' 'Gabung kanal suara, /play daft punk get lucky, lalu /leave (butuh DJ/Manage Server). Harapkan: "Rustify telah keluar dari kanal suara."'
 
 printf '\nSelesai. Menghentikan bot dan menulis ringkasan...\n'
 exit 0
