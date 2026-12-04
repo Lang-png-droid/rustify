@@ -77,7 +77,13 @@ impl Shared {
     }
 
     fn ytdl_args(&self) -> Vec<String> {
-        let mut args = vec!["--no-playlist".to_string()];
+        let mut args = vec![
+            "--no-playlist".to_string(),
+            // Songbird pins `-f ba[abr>0][vcodec=none]/best`, which skips live
+            // HLS audio (unknown bitrate); the VR client still exposes it.
+            "--extractor-args".to_string(),
+            "youtube:player_client=default,android_vr".to_string(),
+        ];
         if let Some(cookies) = &self.config.ytdlp_cookies {
             args.push("--cookies".to_string());
             args.push(cookies.clone());
@@ -424,5 +430,29 @@ impl EventHandler for TrackEnded {
         });
 
         Some(Event::Cancel)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shared() -> Arc<Shared> {
+        Shared::new(Config {
+            token: "test".into(),
+            guild_id: None,
+            dj_role_id: None,
+            ytdlp_cookies: None,
+        })
+    }
+
+    #[test]
+    fn ytdl_args_ask_for_the_vr_client() {
+        let args = shared().ytdl_args();
+        let at = args
+            .iter()
+            .position(|arg| arg == "--extractor-args")
+            .expect("--extractor-args is missing");
+        assert_eq!(args[at + 1], "youtube:player_client=default,android_vr");
     }
 }
