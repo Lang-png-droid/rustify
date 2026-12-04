@@ -133,7 +133,7 @@ if [ -z "${GUILD_ID:-}" ]; then
 fi
 command -v yt-dlp >/dev/null 2>&1 || die 'yt-dlp tidak ada di PATH.'
 yt-dlp --version >/dev/null 2>&1 || die 'yt-dlp --version gagal.'
-printf 'Catatan: yt-dlp butuh JavaScript runtime untuk sebagian format YouTube; jika /play melaporkan "Requested format is not available", pasang Deno atau atur --js-runtimes.\n'
+printf 'Catatan: audio HLS live ditangani lewat extractor client android_vr di ytdl_args; jika /play melaporkan "Requested format is not available", laporkan sebagai bug, jangan pasang runtime JS.\n'
 if ! command -v cmake >/dev/null 2>&1; then
   export CMAKE='C:\Users\USER\scoop\apps\cmake\current\bin\cmake.exe'
 fi
