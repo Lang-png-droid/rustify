@@ -105,3 +105,7 @@ Uji E2E manual (butuh akun Discord, tidak bisa dijalankan otomatis):
 2. Undang bot ke server dan pastikan slash command muncul.
 3. Jalankan `/play` untuk satu lagu, lalu `/radio` tanpa opsi.
 4. Periksa panel dan `/queue` menampilkan lagu lanjutan.
+
+## License
+
+Didistribusikan di bawah lisensi MIT. Lihat [LICENSE](LICENSE).
