@@ -9,3 +9,6 @@ prototype/
 
 # Local reports
 smoke-summary.md
+
+# Agent instructions (local only)
+AGENTS.md
