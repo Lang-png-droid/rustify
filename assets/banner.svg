@@ -4,29 +4,31 @@
   <rect width="1280" height="320" rx="28" fill="#14161A"/>
   <rect x="0.5" y="0.5" width="1279" height="319" rx="27.5" fill="none" stroke="#282D36" stroke-width="1"/>
 
-  <!-- mark: play disc above a symmetric geometric waveform -->
-  <rect x="317" y="85" width="148" height="148" rx="38" fill="#1C1F26" stroke="#2C323C" stroke-width="1.5"/>
-  <circle cx="391" cy="141.5" r="41" fill="#F74C00"/>
-  <path d="M383 126.5 L383 156.5 L409 141.5 Z" fill="#14161A" stroke="#14161A" stroke-width="5" stroke-linejoin="round"/>
-  <g fill="#464E5B">
-    <rect x="358.5" y="207.5" width="5" height="6" rx="2.5"/>
-    <rect x="368.5" y="203.5" width="5" height="10" rx="2.5"/>
-    <rect x="378.5" y="197.5" width="5" height="16" rx="2.5"/>
-    <rect x="398.5" y="197.5" width="5" height="16" rx="2.5"/>
-    <rect x="408.5" y="203.5" width="5" height="10" rx="2.5"/>
-    <rect x="418.5" y="207.5" width="5" height="6" rx="2.5"/>
+  <!-- mark: play disc above a symmetric geometric waveform, scaled 0.8 about the tile center (391,159) -->
+  <g transform="translate(145.2 31.8) scale(0.8)">
+    <rect x="317" y="85" width="148" height="148" rx="38" fill="#1C1F26" stroke="#2C323C" stroke-width="1.5"/>
+    <circle cx="391" cy="141.5" r="41" fill="#F74C00"/>
+    <path d="M383 126.5 L383 156.5 L409 141.5 Z" fill="#14161A" stroke="#14161A" stroke-width="5" stroke-linejoin="round"/>
+    <g fill="#464E5B">
+      <rect x="358.5" y="207.5" width="5" height="6" rx="2.5"/>
+      <rect x="368.5" y="203.5" width="5" height="10" rx="2.5"/>
+      <rect x="378.5" y="197.5" width="5" height="16" rx="2.5"/>
+      <rect x="398.5" y="197.5" width="5" height="16" rx="2.5"/>
+      <rect x="408.5" y="203.5" width="5" height="10" rx="2.5"/>
+      <rect x="418.5" y="207.5" width="5" height="6" rx="2.5"/>
+    </g>
+    <rect x="388.5" y="191.5" width="5" height="22" rx="2.5" fill="#5865F2"/>
+    <!-- one quiet detail: hairline equalizer baseline -->
+    <rect x="352" y="216" width="78" height="1" fill="#313843"/>
   </g>
-  <rect x="388.5" y="191.5" width="5" height="22" rx="2.5" fill="#5865F2"/>
-  <!-- one quiet detail: hairline equalizer baseline -->
-  <rect x="352" y="216" width="78" height="1" fill="#313843"/>
 
   <!-- wordmark -->
-  <text x="758" y="169" text-anchor="middle"
+  <text x="722" y="169" text-anchor="middle"
         font-family="Inter, 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif"
         font-size="94" font-weight="800" letter-spacing="-2.6" fill="#F2F4F7">Rustify</text>
 
   <!-- tagline -->
-  <text x="758" y="220" text-anchor="middle"
+  <text x="722" y="220" text-anchor="middle"
         font-family="Inter, 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif"
-        font-size="14" font-weight="500" letter-spacing="-0.3" fill="#8B93A1">Bot musik Discord · Rust · songbird + yt-dlp</text>
+        font-size="15" font-weight="500" letter-spacing="-0.2" fill="#A9B1BF">Bot musik Discord · Rust · songbird + yt-dlp</text>
 </svg>
