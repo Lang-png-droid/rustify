@@ -670,7 +670,7 @@ mod tests {
             guild_id: None,
             dj_role_id: None,
             ytdlp_cookies: None,
-            hf_space: "shampi/qwen-uncensored-chat".into(),
+            hf_space: String::new(),
         })
     }
 

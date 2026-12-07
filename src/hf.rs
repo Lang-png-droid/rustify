@@ -458,8 +458,8 @@ data: ["\n\n[{\"title\":\"Slowdive - Alison\",\"artist\":\"Slowdive\"},{\"title\
     #[test]
     fn converts_space_slug_to_public_hostname() {
         assert_eq!(
-            space_endpoint("shampi/qwen-uncensored-chat"),
-            "https://shampi-qwen-uncensored-chat.hf.space/gradio_api/call/chat_function"
+            space_endpoint("owner/space-name"),
+            "https://owner-space-name.hf.space/gradio_api/call/chat_function"
         );
     }
 

@@ -49,6 +49,15 @@ pub fn builders() -> Vec<CreateCommand> {
 }
 
 pub async fn register(ctx: &Context, guild_id: Option<u64>) {
+    // Guild commands shadow global ones, so a stale global set would only leak
+    // into other guilds. Clearing it on every startup is idempotent and does not
+    // touch guild-scoped commands.
+    if guild_id.is_some()
+        && let Err(error) = Command::set_global_commands(&ctx.http, Vec::new()).await
+    {
+        error!("Gagal membersihkan command global: {error}");
+    }
+
     const NAMES: [&str; 11] = [
         "ping", "play", "radio", "skip", "pause", "resume", "queue", "stop", "leave", "loop",
         "shuffle",
