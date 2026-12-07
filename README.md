@@ -1,4 +1,13 @@
-# Rustify
+<p align="center">
+  <img src="assets/banner.svg" alt="Rustify — bot musik Discord dalam Rust" width="880">
+</p>
+
+<p align="center">
+  <a href="https://github.com/Lang-png-droid/rustify/blob/main/LICENSE"><img alt="License: MIT" src="https://img.shields.io/github/license/Lang-png-droid/rustify"></a>
+  <img alt="Rust 2024 edition" src="https://img.shields.io/badge/rust-2024%20edition-CE422B?logo=rust&logoColor=white">
+  <img alt="Discord" src="https://img.shields.io/badge/discord-songbird%200.6-5865F2?logo=discord&logoColor=white">
+  <a href="https://github.com/Lang-png-droid/rustify"><img alt="Repository" src="https://img.shields.io/badge/repo-Lang--png--droid%2Frustify-181717?logo=github"></a>
+</p>
 
 Bot musik Discord yang ditulis dalam Rust: metadata lagu dari Apple Music (iTunes) dan Deezer, audio dari YouTube (termasuk rilisan YouTube Music) dengan cadangan SoundCloud melalui songbird + yt-dlp, dengan antrian per-guild.
 
@@ -109,3 +118,5 @@ Uji E2E manual (butuh akun Discord, tidak bisa dijalankan otomatis):
 ## License
 
 Didistribusikan di bawah lisensi MIT. Lihat [LICENSE](LICENSE).
+
+Kode sumber: [github.com/Lang-png-droid/rustify](https://github.com/Lang-png-droid/rustify).
