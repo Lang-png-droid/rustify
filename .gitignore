@@ -1,3 +1,11 @@
 /target
 .env
 cookies.txt
+
+# Reference assets and UI experiments
+Reference/
+panel-ui/
+prototype/
+
+# Local reports
+smoke-summary.md

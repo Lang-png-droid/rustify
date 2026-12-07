@@ -1,6 +1,10 @@
 mod audio;
+mod catalog;
 mod commands;
 mod config;
+mod hf;
+mod instance;
+mod panel;
 mod queue;
 
 use std::sync::Arc;
@@ -30,17 +34,18 @@ impl EventHandler for Handler {
     }
 
     async fn interaction_create(&self, ctx: Context, interaction: Interaction) {
-        if let Interaction::Command(command) = interaction {
-            commands::handle(&ctx, &command, &self.state).await;
+        match interaction {
+            Interaction::Command(command) => {
+                commands::handle(&ctx, &command, &self.state).await;
+            }
+            Interaction::Component(component) => {
+                commands::handle_component(&ctx, &component, &self.state).await;
+            }
+            _ => {}
         }
     }
 
-    async fn voice_state_update(
-        &self,
-        ctx: Context,
-        _old: Option<VoiceState>,
-        new: VoiceState,
-    ) {
+    async fn voice_state_update(&self, ctx: Context, _old: Option<VoiceState>, new: VoiceState) {
         let Some(guild) = new.guild_id else {
             return;
         };
@@ -62,11 +67,20 @@ async fn main() {
 
     tracing_subscriber::fmt()
         .with_env_filter(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("info")),
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
         )
         .init();
 
+    let _instance = match instance::InstanceLock::acquire(instance::PORT) {
+        Ok(lock) => lock,
+        Err(error) => {
+            eprintln!(
+                "Rustify sudah berjalan di komputer ini. Hentikan instance lain sebelum menjalankan ulang. (port {}: {error})",
+                instance::PORT
+            );
+            std::process::exit(1);
+        }
+    };
     let settings = config::Config::from_env();
     let token = settings.token.clone();
     let guild_id = settings.guild_id;

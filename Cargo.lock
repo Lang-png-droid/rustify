@@ -2694,6 +2694,7 @@ version = "0.1.0"
 dependencies = [
  "dotenvy",
  "reqwest",
+ "serde_json",
  "serenity",
  "songbird",
  "symphonia",
