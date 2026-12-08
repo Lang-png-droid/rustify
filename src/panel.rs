@@ -9,16 +9,17 @@ use serenity::all::{
 
 pub const PREFIX: &str = "rustify";
 
-// Monochrome charcoal surfaces with a single Discord blurple accent.
-const COLOR_ACCENT: u32 = 0x5865F2;
-const COLOR_MUTED: u32 = 0x4E5058;
+// Charcoal surfaces; orange is reserved for motion (playing) only.
+const COLOR_PLAYING: u32 = 0xF74C00;
+const COLOR_PAUSED: u32 = 0x5865F2;
+const COLOR_PREPARING: u32 = 0x8B93A1;
 const COLOR_IDLE: u32 = 0x2B2D31;
 
 const BAR_CELLS: usize = 24;
 const SUBCELL_STEPS: usize = 8;
 const PARTIAL_BLOCKS: [char; 7] = ['▏', '▎', '▍', '▌', '▋', '▊', '▉'];
 
-const MAX_TITLE_CHARS: usize = 200;
+const MAX_TITLE_CHARS: usize = 80;
 const MAX_NEXT_ITEMS: usize = 3;
 const MAX_NEXT_ITEM_CHARS: usize = 120;
 
@@ -55,9 +56,9 @@ pub enum Action {
 pub fn render(view: &PanelView) -> (CreateEmbed, CreateActionRow) {
     let embed = match view.status {
         Status::Idle => CreateEmbed::new()
-            .author(CreateEmbedAuthor::new("RUSTIFY"))
-            .title("IDLE")
-            .description("Antrean kosong. Jalankan /play untuk memutar lagu.")
+            .author(CreateEmbedAuthor::new("IDLE"))
+            .title("ANTREAN KOSONG")
+            .description("Jalankan /play untuk memutar lagu.")
             .color(COLOR_IDLE)
             .footer(CreateEmbedFooter::new("Rustify")),
         Status::Preparing | Status::Playing | Status::Paused => render_active_embed(view),
@@ -67,55 +68,69 @@ pub fn render(view: &PanelView) -> (CreateEmbed, CreateActionRow) {
 }
 
 fn render_active_embed(view: &PanelView) -> CreateEmbed {
-    let (status_kicker, color) = match view.status {
-        Status::Preparing => ("MENYIAPKAN…", COLOR_MUTED),
-        Status::Playing => ("SEDANG DIPUTAR", COLOR_ACCENT),
-        Status::Paused => ("DIJEDA", COLOR_MUTED),
+    let (kicker, color) = match view.status {
+        Status::Preparing => ("MENYIAPKAN…", COLOR_PREPARING),
+        Status::Playing => ("SEDANG DIPUTAR", COLOR_PLAYING),
+        Status::Paused => ("DIJEDA", COLOR_PAUSED),
         Status::Idle => unreachable!(),
     };
 
-    let fallback_title = if view.status == Status::Preparing {
-        "MEMUAT…"
+    let collapsed = collapse_whitespace(view.title.as_deref().unwrap_or_default());
+    let title = if collapsed.is_empty() {
+        if view.status == Status::Preparing {
+            "MENYIAPKAN LAGU…".to_string()
+        } else {
+            "TANPA JUDUL".to_string()
+        }
     } else {
-        "TANPA JUDUL"
+        truncate_chars(&collapsed.to_uppercase(), MAX_TITLE_CHARS)
     };
-    let title_upper = view
-        .title
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_uppercase)
-        .unwrap_or_else(|| fallback_title.to_string());
 
-    let metadata = format_metadata(view.requester, view.looping);
-    let upcoming = format_upcoming(&view.next);
-
-    // Inline code enforces tabular alignment on the slider; add breathing room only when sections follow.
-    let mut description = format!("`{}`", progress(view.position, view.duration));
-    if let Some(meta) = metadata {
+    let mut description = format!(
+        "`{}`\n{}",
+        progress(view.position, view.duration),
+        caption(view)
+    );
+    if let Some(meta) = format_metadata(view.requester, view.looping) {
         description.push_str("\n\n");
         description.push_str(&meta);
     }
-    if upcoming.is_some() {
-        description.push_str("\n\u{200B}");
-    }
 
     let mut embed = CreateEmbed::new()
-        .author(CreateEmbedAuthor::new(status_kicker))
-        .title(truncate_chars(&title_upper, MAX_TITLE_CHARS))
+        .author(CreateEmbedAuthor::new(kicker))
+        .title(title)
         .description(description)
         .color(color)
         .footer(CreateEmbedFooter::new("Rustify"));
 
-    if let Some(url) = view.thumbnail.as_deref().filter(|u| !u.is_empty()) {
+    // A non-HTTP thumbnail 400s the whole panel edit, so drop it instead.
+    if let Some(url) = view
+        .thumbnail
+        .as_deref()
+        .map(str::trim)
+        .filter(|url| url.starts_with("http://") || url.starts_with("https://"))
+    {
         embed = embed.thumbnail(url);
     }
 
-    if let Some(list) = upcoming {
+    if let Some(list) = format_upcoming(&view.next) {
         embed = embed.field("Berikutnya", list, false);
     }
 
     embed
+}
+
+fn caption(view: &PanelView) -> String {
+    match view.status {
+        Status::Preparing => "Menyiapkan audio".to_string(),
+        _ => match view.duration.filter(|d| !d.is_zero()) {
+            Some(duration) => {
+                let remaining = duration.saturating_sub(view.position.min(duration));
+                format!("Sisa {}", format_mmss(remaining))
+            }
+            None => "Durasi belum diketahui".to_string(),
+        },
+    }
 }
 
 fn format_metadata(requester: Option<u64>, looping: bool) -> Option<String> {
@@ -136,19 +151,16 @@ fn format_metadata(requester: Option<u64>, looping: bool) -> Option<String> {
 fn format_upcoming(next: &[String]) -> Option<String> {
     let lines: Vec<String> = next
         .iter()
+        .map(|item| collapse_whitespace(item))
+        .filter(|item| !item.is_empty())
         .take(MAX_NEXT_ITEMS)
         .enumerate()
-        .filter_map(|(idx, item)| {
-            let clean = item.trim();
-            if clean.is_empty() {
-                None
-            } else {
-                Some(format!(
-                    "{}. {}",
-                    idx + 1,
-                    truncate_chars(clean, MAX_NEXT_ITEM_CHARS)
-                ))
-            }
+        .map(|(idx, item)| {
+            format!(
+                "{}. {}",
+                idx + 1,
+                truncate_chars(&item, MAX_NEXT_ITEM_CHARS)
+            )
         })
         .collect();
 
@@ -176,40 +188,36 @@ pub fn action(custom_id: &str) -> Option<Action> {
 
 /// Dynamic 24-cell slider with 1/8-cell Unicode block resolution and m:ss timestamps.
 pub fn progress(position: Duration, duration: Option<Duration>) -> String {
-    match duration {
-        Some(dur) if !dur.is_zero() => {
-            let pos = position.min(dur);
-            let fillable = BAR_CELLS.saturating_sub(1);
-            let max_eighths = fillable * SUBCELL_STEPS;
-            let ratio = pos.as_secs_f64() / dur.as_secs_f64();
-            let eighths = (ratio * max_eighths as f64)
-                .round()
-                .clamp(0.0, max_eighths as f64) as usize;
+    let Some(dur) = duration.filter(|d| !d.is_zero()) else {
+        let bar = format!("●{}", "─".repeat(BAR_CELLS - 1));
+        return format!("{}  {bar}  --:--", format_mmss(position));
+    };
 
-            let full = eighths / SUBCELL_STEPS;
-            let partial = eighths % SUBCELL_STEPS;
-            let has_partial = usize::from(partial > 0);
-            let remaining = BAR_CELLS.saturating_sub(full + has_partial + 1);
+    let pos = position.min(dur);
+    let fillable = BAR_CELLS - 1;
+    let max_eighths = fillable * SUBCELL_STEPS;
+    let ratio = pos.as_secs_f64() / dur.as_secs_f64();
+    let eighths = (ratio * max_eighths as f64)
+        .round()
+        .clamp(0.0, max_eighths as f64) as usize;
 
-            let mut bar = String::with_capacity(BAR_CELLS * 4);
-            for _ in 0..full {
-                bar.push('█');
-            }
-            if partial > 0 {
-                bar.push(PARTIAL_BLOCKS[partial - 1]);
-            }
-            bar.push('●');
-            for _ in 0..remaining {
-                bar.push('─');
-            }
+    let full = eighths / SUBCELL_STEPS;
+    let partial = eighths % SUBCELL_STEPS;
+    let remaining = BAR_CELLS - full - usize::from(partial > 0) - 1;
 
-            format!("{}  {bar}  {}", format_mmss(pos), format_mmss(dur))
-        }
-        _ => {
-            let bar = "─".repeat(BAR_CELLS);
-            format!("{}  {bar}  --:--", format_mmss(position))
-        }
+    let mut bar = String::with_capacity(BAR_CELLS * 4);
+    for _ in 0..full {
+        bar.push('█');
     }
+    if partial > 0 {
+        bar.push(PARTIAL_BLOCKS[partial - 1]);
+    }
+    bar.push('●');
+    for _ in 0..remaining {
+        bar.push('─');
+    }
+
+    format!("{}  {bar}  {}", format_mmss(pos), format_mmss(dur))
 }
 
 fn build_controls(view: &PanelView) -> CreateActionRow {
@@ -255,6 +263,10 @@ fn format_mmss(d: Duration) -> String {
     format!("{mins}:{secs:02}")
 }
 
+fn collapse_whitespace(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn truncate_chars(text: &str, max_chars: usize) -> String {
     if max_chars == 0 {
         return String::new();
@@ -271,6 +283,26 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
+
+    fn embed_json(view: &PanelView) -> Value {
+        serde_json::to_value(render(view).0).expect("embed should serialize")
+    }
+
+    fn buttons(view: &PanelView) -> Vec<Value> {
+        let row = serde_json::to_value(render(view).1).expect("row should serialize");
+        row["components"]
+            .as_array()
+            .expect("components array")
+            .clone()
+    }
+
+    fn disabled_flags(view: &PanelView) -> Vec<bool> {
+        buttons(view)
+            .iter()
+            .map(|button| button["disabled"].as_bool().expect("disabled flag"))
+            .collect()
+    }
 
     fn extract_bar(rendered: &str) -> &str {
         rendered
@@ -289,6 +321,18 @@ mod tests {
         let heads = bar.chars().filter(|&c| c == '●').count();
         let empty = bar.chars().filter(|&c| c == '─').count();
         (full, partial, heads, empty)
+    }
+
+    fn playing_view() -> PanelView {
+        PanelView {
+            status: Status::Playing,
+            title: Some("NIKI — LOWKEY".to_string()),
+            requester: Some(123456789012345678),
+            position: Duration::from_secs(154),
+            duration: Some(Duration::from_secs(250)),
+            looping: true,
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -312,15 +356,15 @@ mod tests {
     }
 
     #[test]
-    fn progress_none_duration_shows_placeholder_without_panic() {
-        let out = progress(Duration::from_secs(12), None);
+    fn progress_unknown_duration_pins_playhead_at_start() {
+        let out = progress(Duration::ZERO, None);
+        assert_eq!(out, "0:00  ●───────────────────────  --:--");
         let bar = extract_bar(&out);
-        let (full, partial, heads, empty) = count_cells(bar);
-        assert!(out.contains("--:--"), "missing --:-- in {out:?}");
-        assert_eq!(full, 0, "expected no full cells in {out:?}");
+        let (_, partial, heads, empty) = count_cells(bar);
+        assert_eq!(heads, 1, "expected exactly one playhead in {out:?}");
+        assert_eq!(bar.chars().next(), Some('●'), "head should lead {bar:?}");
         assert_eq!(partial, 0, "expected no partial cells in {out:?}");
-        assert_eq!(heads, 0, "expected no playhead in {out:?}");
-        assert_eq!(empty, BAR_CELLS, "expected full empty track in {out:?}");
+        assert_eq!(empty, BAR_CELLS - 1, "expected 23 empty cells in {out:?}");
     }
 
     #[test]
@@ -384,6 +428,18 @@ mod tests {
     }
 
     #[test]
+    fn progress_example_2_34_of_4_10() {
+        assert_eq!(
+            progress(Duration::from_secs(154), Some(Duration::from_secs(250))),
+            "2:34  ██████████████▏●────────  4:10"
+        );
+        assert_eq!(
+            progress(Duration::from_secs(95), Some(Duration::from_secs(250))),
+            "1:35  ████████▊●──────────────  4:10"
+        );
+    }
+
+    #[test]
     fn action_maps_known_and_unknown_ids() {
         assert_eq!(action("rustify:pause"), Some(Action::Pause));
         assert_eq!(action("rustify:skip"), Some(Action::Skip));
@@ -394,17 +450,26 @@ mod tests {
 
     #[test]
     fn render_idle_has_idle_title_and_no_next_field() {
-        let view = PanelView::default();
-        let (embed, _row) = render(&view);
-        let debug = format!("{embed:?}");
-        assert!(debug.contains("IDLE"), "expected IDLE in {debug}");
+        let embed = embed_json(&PanelView::default());
+        assert_eq!(embed["author"]["name"], "IDLE");
+        assert_eq!(embed["title"], "ANTREAN KOSONG");
+        assert_eq!(embed["description"], "Jalankan /play untuk memutar lagu.");
+        assert_eq!(embed["color"], COLOR_IDLE);
+        assert_eq!(embed["footer"]["text"], "Rustify");
         assert!(
-            !debug.contains("Berikutnya"),
-            "unexpected Berikutnya in {debug}"
+            embed.get("fields").is_none(),
+            "unexpected Berikutnya in {embed}"
         );
         assert!(
-            !debug.contains("--:--"),
-            "unexpected slider in idle {debug}"
+            !embed["description"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("--:--"),
+            "unexpected slider in idle {embed}"
+        );
+        assert!(
+            embed.get("thumbnail").is_none(),
+            "idle must not carry a thumbnail: {embed}"
         );
     }
 
@@ -419,15 +484,127 @@ mod tests {
             duration: Some(Duration::from_secs(180)),
             ..Default::default()
         };
-        let (embed, _row) = render(&view);
-        let debug = format!("{embed:?}");
+        let embed = embed_json(&view);
+        let title = embed["title"].as_str().expect("title string");
         assert!(
-            debug.contains("SEDANG DIPUTAR"),
-            "expected status kicker in {debug}"
+            title.chars().count() <= MAX_TITLE_CHARS,
+            "title longer than {MAX_TITLE_CHARS} chars: {title:?}"
         );
+        assert!(title.ends_with('…'), "expected ellipsis in {title:?}");
+        assert_eq!(embed["author"]["name"], "SEDANG DIPUTAR");
         assert!(
-            !debug.contains("Diminta oleh"),
-            "expected empty metadata block to be omitted in {debug}"
+            !embed["description"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("Diminta oleh"),
+            "expected empty metadata block to be omitted in {embed}"
+        );
+    }
+
+    #[test]
+    fn playing_uses_rust_orange_and_remaining_caption() {
+        let embed = embed_json(&playing_view());
+        assert_eq!(embed["color"], COLOR_PLAYING);
+        assert_eq!(embed["author"]["name"], "SEDANG DIPUTAR");
+        assert_eq!(embed["title"], "NIKI — LOWKEY");
+        assert_eq!(
+            embed["description"],
+            "`2:34  ██████████████▏●────────  4:10`\nSisa 1:36\n\nDiminta oleh <@123456789012345678> · Loop aktif"
+        );
+    }
+
+    #[test]
+    fn paused_uses_blurple_and_lanjut() {
+        let view = PanelView {
+            status: Status::Paused,
+            position: Duration::from_secs(10),
+            duration: Some(Duration::from_secs(200)),
+            ..Default::default()
+        };
+        let embed = embed_json(&view);
+        assert_eq!(embed["color"], COLOR_PAUSED);
+        assert_eq!(embed["author"]["name"], "DIJEDA");
+        let buttons = buttons(&view);
+        assert_eq!(buttons[0]["label"], "Lanjut");
+        assert_eq!(buttons[0]["custom_id"], "rustify:pause");
+        assert_eq!(buttons[0]["style"], 1);
+    }
+
+    #[test]
+    fn preparing_disables_only_pause() {
+        let view = PanelView {
+            status: Status::Preparing,
+            requester: Some(123456789012345678),
+            ..Default::default()
+        };
+        let embed = embed_json(&view);
+        assert_eq!(embed["color"], COLOR_PREPARING);
+        assert_eq!(embed["author"]["name"], "MENYIAPKAN…");
+        assert_eq!(embed["title"], "MENYIAPKAN LAGU…");
+        assert_eq!(
+            embed["description"],
+            "`0:00  ●───────────────────────  --:--`\nMenyiapkan audio\n\nDiminta oleh <@123456789012345678>"
+        );
+        assert_eq!(disabled_flags(&view), vec![true, false, false, false]);
+    }
+
+    #[test]
+    fn idle_disables_all_four() {
+        let view = PanelView::default();
+        assert_eq!(disabled_flags(&view), vec![true, true, true, true]);
+        assert!(embed_json(&view).get("thumbnail").is_none());
+    }
+
+    #[test]
+    fn next_lists_three_and_drops_blanks() {
+        let view = PanelView {
+            status: Status::Playing,
+            next: vec![
+                "Satu".to_string(),
+                "   ".to_string(),
+                "Dua".to_string(),
+                "Tiga".to_string(),
+                "Empat".to_string(),
+            ],
+            ..Default::default()
+        };
+        let embed = embed_json(&view);
+        let field = &embed["fields"][0];
+        assert_eq!(field["name"], "Berikutnya");
+        assert_eq!(field["inline"], false);
+        assert_eq!(field["value"], "1. Satu\n2. Dua\n3. Tiga");
+    }
+
+    #[test]
+    fn title_and_next_collapse_whitespace() {
+        let view = PanelView {
+            status: Status::Playing,
+            title: Some("  lagu\n\tbaru   ini ".to_string()),
+            next: vec!["satu\n\tdua".to_string()],
+            ..Default::default()
+        };
+        let embed = embed_json(&view);
+        assert_eq!(embed["title"], "LAGU BARU INI");
+        assert_eq!(embed["fields"][0]["value"], "1. satu dua");
+    }
+
+    #[test]
+    fn thumbnail_requires_http() {
+        let bad = PanelView {
+            status: Status::Playing,
+            thumbnail: Some("ftp://x".to_string()),
+            ..Default::default()
+        };
+        assert!(embed_json(&bad).get("thumbnail").is_none());
+
+        let good = PanelView {
+            status: Status::Playing,
+            thumbnail: Some(" https://x/cover.png ".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            embed_json(&good)["thumbnail"]["url"],
+            "https://x/cover.png"
         );
     }
 }
