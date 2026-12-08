@@ -9,7 +9,7 @@
   <a href="https://github.com/Lang-png-droid/rustify"><img alt="Repository" src="https://img.shields.io/badge/repo-Lang--png--droid%2Frustify-181717?logo=github"></a>
 </p>
 
-Bot musik Discord yang ditulis dalam Rust: metadata lagu dari Apple Music (iTunes) dan Deezer, audio dari YouTube (termasuk rilisan YouTube Music) dengan cadangan SoundCloud melalui songbird + yt-dlp, dengan antrian per-guild.
+Bot musik Discord yang ditulis dalam Rust: metadata lagu dari Apple Music (iTunes) dan Deezer, audio dari YouTube Music (filter Songs) dengan cadangan SoundCloud melalui songbird + yt-dlp, dengan antrian per-guild.
 
 ## Prasyarat
 
@@ -68,10 +68,10 @@ Hanya satu instance Rustify yang boleh berjalan per komputer: peluncuran kedua l
 
 ## Perilaku
 
-- Maksimal 100 lagu dalam antrian. Lagu dari pencarian `/play` dibatasi 15 menit; antrian sendiri masih menolak lagu di atas 30 menit.
-- `/play <query>` mencari metadata kanonik (judul, artis, durasi, sampul) di Apple Music lewat iTunes Search API dan Deezer, lalu memutar audio dari YouTube (termasuk rilisan YouTube Music) terlebih dahulu dan SoundCloud sebagai cadangan. Pencarian memakai prefix `ytsearch:`/`scsearch:` yt-dlp biasa, bukan endpoint khusus YouTube Music. Hasil yang durasinya lebih dari 15 menit atau judulnya jelas bukan lagu (trailer, reaksi, tutorial, album penuh, siaran langsung, podcast) ditolak.
-- `/play` juga menerima tautan Deezer, SoundCloud, YouTube, dan YouTube Music secara langsung. Tautan Apple Music hanya dipakai untuk pengayaan metadata dan pencarian, bukan pemutaran ber-DRM. Sumber lain di luar daftar itu belum didukung.
-- `/radio` memakai backend utama `text.pollinations.ai` (model `openai`): gratis, tanpa token, tanpa SLA, dan dibatasi 1 permintaan per 45 detik per IP — permintaan berikutnya dalam jendela itu ditolak dengan `402 FREE_LIMIT` sampai jeda habis. Saran diverifikasi ke Apple Music/Deezer sebelum diputar; kandidat palsu dibuang. Bila semua kandidat palsu, `/radio` mengembalikan pesan "Model hanya menghasilkan lagu yang tidak ditemukan di katalog. Coba lagi." Bila Pollinations gagal, `/radio` mencoba Space Gradio pada `HF_SPACE` sebagai cadangan berurutan (kosongkan `HF_SPACE` bila tidak dipakai), lalu bila semuanya gagal ia memutar lagu dari antrean yang paling mirip dengan acuan.
+- Maksimal 100 lagu dalam antrian. Pencarian `/play` dibatasi 15 menit; tautan YouTube Music/YouTube/SoundCloud langsung juga ditolak bila durasi dari yt-dlp diketahui dan melebihi 15 menit; tautan Apple Music memakai durasi metadata tanpa cek 15 menit; antrian tetap menolak lagu di atas 30 menit bila durasinya diketahui.
+- `/play <query>` mengambil metadata kanonik (judul, artis, durasi, sampul) dari Apple Music lewat iTunes Search API dan Deezer, lalu mencari audio dari YouTube Music terlebih dahulu lewat `music.youtube.com/search` dengan filter Songs `sp` dan `--playlist-items 1-3`, dengan `scsearch3:` SoundCloud sebagai cadangan — bukan `ytsearch:`/`ytsearch3:` biasa. Hasil yang judulnya mengandung penanda video musik (`music video`, `musik video`, `video musik`, `official video`, `official mv`, token `mv`/`m/v`, `video klip`/`video clip`) ditolak. Durasi tetap dicek terhadap metadata kanonik (±25 s) bila tersedia. Hasil lebih dari 15 menit dan judul yang jelas bukan lagu (trailer, reaksi, tutorial, album penuh, siaran langsung, podcast) juga ditolak.
+- `/play` juga menerima tautan Deezer, SoundCloud, YouTube, dan YouTube Music secara langsung. Tautan Deezer tidak dapat diputar karena yt-dlp menolak DRM dan bot melaporkan tautan tidak bisa dibuka; metadata Deezer tetap dipakai untuk pencarian metadata kanonik `/play`. Tautan Apple Music juga hanya untuk metadata. Tautan YouTube Music, YouTube, dan SoundCloud diputar normal, termasuk URL video musik yang ditempel pengguna secara eksplisit. Sumber lain di luar daftar itu belum didukung.
+- `/radio` memakai backend utama `text.pollinations.ai` (model `openai`): tanpa token, tanpa SLA, dan dibatasi 1 permintaan per 45 detik per IP — permintaan berikutnya dalam jendela itu ditolak dengan `402 FREE_LIMIT` sampai jeda habis. Saran diverifikasi ke Apple Music/Deezer sebelum diputar; kandidat palsu dibuang. Bila semua kandidat palsu, `/radio` mengembalikan pesan "Model hanya menghasilkan lagu yang tidak ditemukan di katalog. Coba lagi." Bila Pollinations gagal, `/radio` mencoba Space Gradio pada `HF_SPACE` sebagai cadangan berurutan (kosongkan `HF_SPACE` bila tidak dipakai); bila semuanya gagal dan bot sedang idle, ia memutar lagu dari antrean yang paling mirip dengan acuan. Bila ada lagu yang sedang diputar, kegagalan backend `/radio` tidak mengubah pemutaran; bot hanya mengirim pesan fallback, bukan benar-benar memutar lagu dari antrean.
 - Saat lagu berakhir, lagu berikutnya dipilih dari antrean berdasarkan kemiripan (artis sama, kata pada judul, durasi mirip), dan skor seri mempertahankan urutan antrean; `/shuffle` tetap acak biasa dan `/skip` tetap FIFO.
 - Bot keluar setelah 5 detik menganggur, atau saat hanya tersisa dirinya di kanal suara.
 - `/stop`, `/leave`, `/loop`, `/shuffle`, dan semua tombol panel memerlukan Manage Server atau role DJ.
@@ -80,14 +80,19 @@ Hanya satu instance Rustify yang boleh berjalan per komputer: peluncuran kedua l
 ## Panel Musik
 
 - `/play` membuat satu embed panel persisten per guild; panel diperbarui di tempat, bukan dikirim ulang.
-- Panel menampilkan label status kapital (`SEDANG DIPUTAR`, `DIJEDA`, `MENYIAPKAN…`, `IDLE`), judul kapital, scrubber 24 sel dengan resolusi 1/8 sel (`▏▎▍▌▋▊▉`), satu playhead `●`, dan timestamp `m:ss` di dalam inline code.
-- Metadata (peminta + loop) tampil satu baris dan dihilangkan saat kosong; thumbnail tetap ditampilkan; daftar lagu berikutnya bernomor, maksimal 3.
-- Saat antrean kosong, panel menampilkan `IDLE` dengan deskripsi `Antrean kosong. Jalankan /play untuk memutar lagu.`.
+- Satu panel terdiri dari satu embed dan satu baris berisi empat tombol; tidak ada baris komponen kedua.
+- Label status kapital tampil sebagai author embed: `SEDANG DIPUTAR`, `DIJEDA`, `MENYIAPKAN…`, atau `IDLE`. Judul lagu ditampilkan kapital, spasi/baris baru dirapatkan jadi satu spasi, dan dipotong pada 80 karakter dengan akhiran `…`; judul kosong memakai `TANPA JUDUL` (atau `MENYIAPKAN LAGU…` saat menyiapkan).
+- Garis tepi embed mewakili state: oranye `#F74C00` saat memutar, blurple `#5865F2` saat dijeda, abu `#8B93A1` saat menyiapkan, dan charcoal `#2B2D31` saat idle. Warna latar dan teks embed tetap milik Discord.
+- Strip progres 24 sel memakai blok 1/8 (`▏▎▍▌▋▊▉`), satu playhead `●`, dan timestamp `m:ss` di kedua ujungnya, seluruhnya di dalam inline code. Bila durasi tidak diketahui, strip menaruh playhead di sel pertama, mengisi sisanya dengan `─`, dan menulis `--:--`.
+- Di bawah strip ada satu baris keterangan: `Sisa m:ss` saat durasi diketahui, `Menyiapkan audio` saat menyiapkan, atau `Durasi belum diketahui` bila durasi tidak pernah tersedia.
+- Metadata (`Diminta oleh <@id>` dan `Loop aktif`) tampil satu baris dan dihilangkan saat kosong. Thumbnail hanya dipasang bila URL-nya diawali `http://` atau `https://`; URL lain diabaikan agar edit panel tidak gagal.
+- Daftar lagu berikutnya ada di field `Berikutnya`, bernomor, maksimal 3, dan field-nya dihilangkan bila tidak ada judul yang bisa ditampilkan.
+- Saat antrean kosong, panel menampilkan author `IDLE`, judul `ANTREAN KOSONG`, dan deskripsi `Jalankan /play untuk memutar lagu.` tanpa strip, thumbnail, maupun field.
 - Posisi lagu disegarkan setiap 10 detik saat pemutaran berjalan.
-- Tombol teks tanpa emoji: `Jeda` saat memutar / `Lanjut` saat dijeda, `Lewati`, `Loop` / `Loop aktif`, dan `Acak`; semuanya memerlukan role DJ atau Manage Server.
+- Tombol teks tanpa emoji: `Jeda` saat memutar / `Lanjut` saat dijeda, `Lewati`, `Loop` / `Loop aktif`, dan `Acak`; semuanya memerlukan role DJ atau Manage Server. Saat idle keempatnya nonaktif, saat menyiapkan hanya `Jeda` yang nonaktif.
 - Tombol panel lama ditolak — setelah restart, `/leave`, maupun saat bot keluar otomatis karena idle — dengan balasan ephemeral "Panel sudah kedaluwarsa, pakai /play lagi."
-- `prototype/panel.html` adalah mockup interaktif mandiri: empat state, badge platform SVG inline 76x76 (Deezer, SoundCloud, YouTube Music, Spotify), serta scrubber yang bisa dioperasikan keyboard di state Playing dan menghormati `prefers-reduced-motion`. Embed Discord tidak bisa merender SVG maupun slider interaktif; yang tampil hanya scrubber teks yang disegarkan tiap tick.
-- Tautan Apple Music tidak diputar langsung: bot mengambil metadatanya, lalu mencari audio yang cocok di YouTube (termasuk rilisan YouTube Music) atau SoundCloud.
+- `prototype/panel.html` adalah mockup interaktif mandiri: empat state dengan garis tepi sesuai palet di atas, serta scrubber yang bisa dioperasikan keyboard di state Playing, memakai aturan glyph yang sama dengan panel asli, dan menghormati `prefers-reduced-motion`. Embed Discord tidak bisa merender slider interaktif; yang tampil hanya strip teks yang disegarkan tiap tick.
+- Tautan Apple Music tidak diputar langsung: bot mengambil metadatanya, lalu mencari audio yang cocok lewat pencarian YouTube Music filter Songs atau SoundCloud.
 
 ## Struktur Berkas
 
@@ -104,7 +109,7 @@ Hanya satu instance Rustify yang boleh berjalan per komputer: peluncuran kedua l
 cargo test --bin rustify
 ```
 
-Menjalankan 65 unit test (1 test jaringan ditandai `#[ignore]`).
+Menjalankan 76 unit test (1 test jaringan ditandai `#[ignore]`).
 
 Unit test tidak memanggil jaringan. Untuk menguji jalur `/radio` sungguhan jalankan `cargo test --bin rustify radio_pipeline_live -- --ignored --nocapture`. Test ini butuh `yt-dlp` di `PATH` dan memanggil Pollinations serta Apple Music/Deezer; beri jeda 45 detik antar run agar tidak kena batas gratis.
 
