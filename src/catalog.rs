@@ -2,10 +2,23 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use reqwest::Client;
+use reqwest::{Client, Url};
 use songbird::input::YoutubeDl;
 
 const METADATA_TIMEOUT: Duration = Duration::from_secs(3);
+const YOUTUBE_MUSIC_SEARCH: &str = "https://music.youtube.com/search";
+/// YouTube Music "Songs" filter (`sp` parameter), base64url.
+const YOUTUBE_MUSIC_SONGS_FILTER: &str = "EgWKAQIIAWoKEAkQBRAKEAMQBA==";
+const SEARCH_RESULTS: usize = 3;
+const MUSIC_VIDEO_MARKERS: [&str; 7] = [
+    "music video",
+    "musik video",
+    "video musik",
+    "official video",
+    "official mv",
+    "video klip",
+    "video clip",
+];
 const CACHE_TTL: Duration = Duration::from_secs(10 * 60);
 const CACHE_CAPACITY: usize = 128;
 
@@ -152,6 +165,38 @@ pub fn looks_like_song(title: &str, duration: Option<Duration>) -> bool {
     .any(|term| lower.contains(term))
 }
 
+/// Music videos are rejected even when the canonical catalogue matched them.
+fn is_music_video(title: &str) -> bool {
+    let lower = title.to_lowercase();
+    MUSIC_VIDEO_MARKERS
+        .iter()
+        .any(|marker| lower.contains(marker))
+        || lower
+            .split(|character: char| !character.is_alphanumeric() && character != '/')
+            .any(|token| token == "mv" || token == "m/v")
+}
+
+fn search_result_is_usable(
+    title: &str,
+    duration: Option<Duration>,
+    canonical: Option<&SongMetadata>,
+    query: &str,
+) -> bool {
+    if !looks_like_song(title, duration) || is_music_video(title) {
+        return false;
+    }
+    if !duration_matches(duration, canonical.and_then(|meta| meta.duration)) {
+        return false;
+    }
+    match canonical {
+        None => text_matches(title, query, true),
+        Some(meta) => {
+            text_matches(title, &meta.title, true)
+                || text_matches(title, &metadata_title(meta), true)
+        }
+    }
+}
+
 async fn apple_search(http: &Client, query: &str) -> Option<SongMetadata> {
     let response = http
         .get("https://itunes.apple.com/search")
@@ -226,22 +271,39 @@ async fn deezer_search(http: &Client, query: &str) -> Option<SongMetadata> {
     })
 }
 
+fn youtube_music_search_url(query: &str) -> Result<String, String> {
+    let mut url = Url::parse(YOUTUBE_MUSIC_SEARCH)
+        .map_err(|_| "Pencarian YouTube Music tidak valid.".to_string())?;
+    url.query_pairs_mut()
+        .append_pair("q", query)
+        .append_pair("sp", YOUTUBE_MUSIC_SONGS_FILTER);
+    Ok(url.to_string())
+}
+
 async fn playable_search(
     http: &Client,
     ytdl_args: &[String],
     query: &str,
     canonical: Option<&SongMetadata>,
 ) -> Result<(songbird::input::metadata::YoutubeDlOutput, &'static str), String> {
-    for (prefix, count, source) in [
-        ("ytsearch3:", 3, "YouTube"),
-        ("scsearch3:", 3, "SoundCloud"),
-    ] {
+    let youtube_music = youtube_music_search_url(query)?;
+    let sources: [(&str, String, bool); 2] = [
+        ("YouTube Music", youtube_music, true),
+        ("SoundCloud", format!("scsearch3:{query}"), false),
+    ];
+    for (source, target, limit) in sources {
         // Search only needs identity fields, so skip per-video format extraction.
         // `resolve_url` and playback keep full extraction.
         let mut args = ytdl_args.to_vec();
         args.push("--flat-playlist".to_string());
-        let mut search = YoutubeDl::new(http.clone(), format!("{prefix}{query}")).user_args(args);
-        let Ok(results) = search.query(count).await else {
+        if limit {
+            // songbird's `query(n)` does not bound URL targets; the YouTube Music
+            // search page lists hundreds of rows without an explicit range.
+            args.push("--playlist-items".to_string());
+            args.push(format!("1-{SEARCH_RESULTS}"));
+        }
+        let mut search = YoutubeDl::new(http.clone(), target).user_args(args);
+        let Ok(results) = search.query(SEARCH_RESULTS).await else {
             continue;
         };
         if let Some(result) = results.into_iter().find(|result| {
@@ -251,8 +313,7 @@ async fn playable_search(
                 .or(result.track.as_deref())
                 .unwrap_or("");
             let duration = result.duration.and_then(duration_from_seconds);
-            looks_like_song(title, duration)
-                && canonical.is_none_or(|meta| duration_matches(duration, meta.duration))
+            search_result_is_usable(title, duration, canonical, query)
         }) {
             return Ok((result, source));
         }
@@ -688,5 +749,96 @@ mod tests {
         assert_eq!(cache.len(), 1);
         assert!(cache.get("stale", later).is_none());
         assert!(cache.get("fresh", later).is_some());
+    }
+
+    #[test]
+    fn youtube_music_search_url_encodes_query_and_songs_filter() {
+        let query = "Tulus - Hati-Hati di Jalan & Lain";
+        let raw = youtube_music_search_url(query).expect("valid search url");
+        let parsed = Url::parse(&raw).expect("parseable search url");
+        assert_eq!(parsed.host_str(), Some("music.youtube.com"));
+        assert_eq!(parsed.path(), "/search");
+        let pairs: Vec<(String, String)> = parsed.query_pairs().into_owned().collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("q".to_string(), query.to_string()),
+                ("sp".to_string(), YOUTUBE_MUSIC_SONGS_FILTER.to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn music_video_titles_are_rejected() {
+        for title in [
+            "Hindia - Evaluasi (Official Music Video)",
+            "TULUS - Hati-Hati di Jalan (Official MV)",
+            "Lagu - Musik Video",
+            "Lagu - Video Musik",
+            "Lagu - Official Video",
+        ] {
+            assert!(is_music_video(title), "{title}");
+        }
+        for title in [
+            "Hindia - Evaluasi (Official Audio)",
+            "NIKI - lowkey (Lyrics)",
+            "Mvula - Song",
+        ] {
+            assert!(!is_music_video(title), "{title}");
+        }
+    }
+
+    #[test]
+    fn search_result_requires_song_title_match() {
+        let meta = SongMetadata {
+            title: "Hati-Hati di Jalan".to_string(),
+            artist: "Tulus".to_string(),
+            album: None,
+            duration: Some(Duration::from_secs(242)),
+            thumbnail: None,
+        };
+        let query = "Tulus - Hati-Hati di Jalan";
+        assert!(search_result_is_usable(
+            "Hati-Hati di Jalan",
+            None,
+            Some(&meta),
+            query
+        ));
+        assert!(search_result_is_usable(
+            "TULUS - Hati-Hati di Jalan",
+            Some(Duration::from_secs(242)),
+            Some(&meta),
+            query
+        ));
+        assert!(!search_result_is_usable(
+            "TULUS - Hati-Hati di Jalan (Official Music Video)",
+            Some(Duration::from_secs(242)),
+            Some(&meta),
+            query
+        ));
+        assert!(!search_result_is_usable(
+            "Hati-Hati di Jalan",
+            Some(Duration::from_secs(500)),
+            Some(&meta),
+            query
+        ));
+        assert!(!search_result_is_usable(
+            "Jangan Paksa Rindu",
+            Some(Duration::from_secs(240)),
+            Some(&meta),
+            "lagu yang tidak ada xyzabc"
+        ));
+        assert!(search_result_is_usable(
+            "Hati-Hati di Jalan",
+            None,
+            None,
+            query
+        ));
+        assert!(!search_result_is_usable(
+            "Teh Hijau",
+            None,
+            None,
+            query
+        ));
     }
 }
