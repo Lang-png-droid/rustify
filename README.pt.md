@@ -89,14 +89,16 @@ Só uma instância por máquina — a segunda sai na hora (64719 é apenas uma p
 
 **Painel**
 
-- Um embed e uma linha de quatro botões por guild, atualizados no lugar.
+- Um embed por guild, atualizado no lugar, mais uma linha de botões.
 - Autor: `SEDANG DIPUTAR` / `DIJEDA` / `MENYIAPKAN…` / `IDLE`.
 - Borda lateral: `#F74C00` tocando, `#5865F2` pausado, `#8B93A1` preparando, `#2B2D31` idle.
-- Barra: 24 células de `▏▎▍▌▋▊▉`, um playhead `●`, `m:ss` nas pontas, `--:--` quando a duração é desconhecida.
+- Barra: 24 células, `━` para o tempo tocado, um playhead `●`, células vazias à frente, `m:ss` nas pontas, `--:--` quando a duração é desconhecida.
+- Artwork: imagem do embed em largura total do iTunes (600×600) ou YouTube Music.
+- `Player` abre `http://127.0.0.1:64720/{token}/{guild_id}/` na máquina que executa o bot: posição ao vivo, seek arrastável.
 - Legenda: `Sisa m:ss` / `Menyiapkan audio` / `Durasi belum diketahui`.
 - O título é cortado em 80 caracteres; vazio usa `TANPA JUDUL`.
 - `Berikutnya` lista até 3; fila vazia mostra `ANTREAN KOSONG` e `Jalankan /play untuk memutar lagu.`.
-- Botões: `Jeda`/`Lanjut`, `Lewati`, `Loop`/`Loop aktif`, `Acak`.
+- Botões: `Jeda`/`Lanjut`, `Lewati`, `Loop`/`Loop aktif`, `Acak`; um link `Player` é adicionado quando o player local está ativo.
 - Painel antigo responde "Panel sudah kedaluwarsa, pakai /play lagi."
 - Mockup: `prototype/panel.html`, mesmos glyphs, respeita `prefers-reduced-motion`.
 

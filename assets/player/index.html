@@ -1,0 +1,381 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#1a1b1e">
+<title>Rustify Player</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg-canvas: #1a1b1e;
+    --bg-surface: #2b2d31;
+    --bg-code: #1e1f22;
+    --text-primary: #f2f4f7;
+    --text-secondary: #b5bac1;
+    --text-muted: #8b93a1;
+    --border-subtle: #3a3f49;
+    --playing: #f74c00;
+    --paused: #5865f2;
+    --idle: #4e5058;
+    --danger: #f26f6f;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body { height: 100%; }
+
+  body {
+    margin: 0;
+    padding: 24px 16px;
+    background: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-size: 15px;
+    line-height: 1.5;
+    display: grid;
+    place-items: center;
+  }
+
+  .card {
+    width: min(560px, 100%);
+    background: var(--bg-surface);
+    border-left: 4px solid var(--idle);
+    border-radius: 6px;
+    padding: 20px 22px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .card[data-state="playing"] { border-left-color: var(--playing); }
+  .card[data-state="paused"]  { border-left-color: var(--paused); }
+
+  .head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .state {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+  }
+
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--idle);
+    flex-shrink: 0;
+  }
+
+  .card[data-state="playing"] .dot { background: var(--playing); }
+  .card[data-state="paused"] .dot  { background: var(--paused); }
+
+  .queue {
+    font-size: 12px;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .title {
+    margin: 0;
+    font-size: clamp(20px, 5vw, 26px);
+    font-weight: 800;
+    line-height: 1.25;
+    letter-spacing: 0.01em;
+    overflow-wrap: break-word;
+    text-wrap: pretty;
+  }
+
+  .title:empty::after {
+    content: "Tidak ada lagu";
+    color: var(--text-muted);
+    font-weight: 600;
+  }
+
+  .timeline {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .clock {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-secondary);
+  }
+
+  .clock .now { color: var(--text-primary); }
+
+  .track {
+    position: relative;
+    padding: 10px 0;
+  }
+
+  input[type="range"] {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 100%;
+    height: 24px;
+    margin: 0;
+    background: transparent;
+    cursor: pointer;
+    touch-action: pan-y;
+  }
+
+  input[type="range"]:disabled { cursor: not-allowed; opacity: 0.55; }
+
+  input[type="range"]::-webkit-slider-runnable-track {
+    height: 6px;
+    border-radius: 3px;
+    background: var(--bg-code);
+    border: 1px solid var(--border-subtle);
+  }
+
+  input[type="range"]::-moz-range-track {
+    height: 6px;
+    border-radius: 3px;
+    background: var(--bg-code);
+    border: 1px solid var(--border-subtle);
+  }
+
+  input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 16px;
+    height: 16px;
+    margin-top: -6px;
+    border-radius: 50%;
+    background: var(--text-primary);
+    border: 2px solid var(--bg-surface);
+    transition: transform 120ms ease;
+  }
+
+  input[type="range"]::-moz-range-thumb {
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: var(--text-primary);
+    border: 2px solid var(--bg-surface);
+  }
+
+  input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.15); }
+
+  input[type="range"]:focus-visible {
+    outline: 2px solid var(--paused);
+    outline-offset: 3px;
+    border-radius: 4px;
+  }
+
+  .note {
+    min-height: 1.25em;
+    margin: 0;
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+
+  .note[data-kind="error"] { color: var(--danger); }
+
+  @media (prefers-reduced-motion: reduce) {
+    * { transition: none !important; animation: none !important; }
+  }
+</style>
+</head>
+<body>
+  <main class="card" id="card" data-state="idle" aria-labelledby="title">
+    <div class="head">
+      <span class="state">
+        <span class="dot" aria-hidden="true"></span>
+        <span id="state">Idle</span>
+      </span>
+      <span class="queue" id="queue"></span>
+    </div>
+
+    <h1 class="title" id="title"></h1>
+
+    <div class="timeline">
+      <div class="clock">
+        <span class="now" id="now">0:00</span>
+        <span id="total">0:00</span>
+      </div>
+      <div class="track">
+        <input id="seek" type="range" min="0" max="0" step="1000" value="0"
+               aria-label="Posisi lagu" aria-valuetext="0:00 dari 0:00" disabled>
+      </div>
+    </div>
+
+    <p class="note" id="note" role="status" aria-live="polite"></p>
+  </main>
+
+<script>
+  "use strict";
+
+  const card = document.getElementById("card");
+  const stateEl = document.getElementById("state");
+  const queueEl = document.getElementById("queue");
+  const titleEl = document.getElementById("title");
+  const nowEl = document.getElementById("now");
+  const totalEl = document.getElementById("total");
+  const noteEl = document.getElementById("note");
+  const seek = document.getElementById("seek");
+
+  // /{token}/{guild}/ → /{token}/{guild}
+  const base = location.pathname.replace(/\/+$/, "");
+  const stateUrl = base + "/state";
+  const seekUrl = base + "/seek";
+
+  const POLL_MS = 1000;
+
+  let durationMs = 0;
+  let positionMs = 0;
+  let lastState = null;
+  let dragging = false;
+  let seeking = false;
+  // A rejected seek keeps the thumb where the user dropped it until the
+  // server actually reports that position; nothing snaps back silently.
+  let heldMs = null;
+  let seekFailed = false;
+
+  function clock(ms) {
+    const total = Math.max(0, Math.floor(ms / 1000));
+    const mins = Math.floor(total / 60);
+    const secs = total % 60;
+    return mins + ":" + String(secs).padStart(2, "0");
+  }
+
+  function setNote(text, isError) {
+    noteEl.textContent = text || "";
+    if (isError) noteEl.dataset.kind = "error";
+    else delete noteEl.dataset.kind;
+  }
+
+  function paintPosition(ms) {
+    positionMs = Math.max(0, ms);
+    const shown = durationMs > 0 ? Math.min(positionMs, durationMs) : positionMs;
+    // With duration_ms null the slider max is 0, so the browser clamps every
+    // value to 0. Park the thumb there and let the clock read positionMs.
+    seek.value = durationMs > 0 ? String(shown) : "0";
+    nowEl.textContent = clock(shown);
+    seek.setAttribute(
+      "aria-valuetext",
+      clock(shown) + " dari " + (durationMs > 0 ? clock(durationMs) : "durasi tidak diketahui")
+    );
+  }
+
+  function paintState() {
+    if (!lastState) return;
+    const s = lastState;
+
+    card.dataset.state = s.playing ? (s.paused ? "paused" : "playing") : "idle";
+    stateEl.textContent = s.playing ? (s.paused ? "Dijeda" : "Sedang diputar") : "Tidak ada lagu";
+
+    titleEl.textContent = s.title || "";
+    queueEl.textContent = s.queue_len > 0 ? s.queue_len + " di antrean" : "";
+
+    const known = typeof s.duration_ms === "number" && s.duration_ms > 0;
+    durationMs = known ? s.duration_ms : 0;
+    seek.max = String(durationMs);
+    // Seek needs a track and a known duration, not active playback.
+    seek.disabled = !known;
+    totalEl.textContent = known ? clock(durationMs) : "--:--";
+  }
+
+  async function poll() {
+    if (seeking || dragging) return;
+    try {
+      const res = await fetch(stateUrl, { cache: "no-store" });
+      if (!res.ok) throw new Error(String(res.status));
+      lastState = await res.json();
+      paintState();
+
+      if (heldMs !== null) {
+        // Release the held thumb only once the server confirms it moved.
+        if (Math.abs(lastState.position_ms - heldMs) <= 2000) heldMs = null;
+      }
+      if (!dragging && !seeking) paintPosition(heldMs === null ? lastState.position_ms : heldMs);
+
+      if (!seekFailed) {
+        setNote(durationMs > 0 || !lastState.playing ? "" : "Durasi belum diketahui.");
+      }
+    } catch (error) {
+      setNote("Tidak dapat menghubungi Rustify. Mencoba lagi…", true);
+    }
+  }
+
+  function beginDrag() {
+    dragging = true;
+    // A new gesture clears the previous rejection note.
+    if (seekFailed) {
+      seekFailed = false;
+      setNote("");
+    }
+  }
+
+  seek.addEventListener("pointerdown", function (event) {
+    beginDrag();
+    seek.setPointerCapture?.(event.pointerId);
+  });
+
+  seek.addEventListener("keydown", beginDrag);
+
+  seek.addEventListener("input", function () {
+    dragging = true;
+    paintPosition(Number(seek.value));
+  });
+
+  async function commitSeek() {
+    dragging = false;
+    const target = Number(seek.value);
+    if (!lastState || !lastState.playing) return;
+
+    seeking = true;
+    try {
+      const res = await fetch(seekUrl, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ position_ms: target }),
+      });
+      const body = await res.json().catch(function () { return {}; });
+      if (!res.ok || !body.ok) {
+        throw new Error(body.error || "Seek ditolak server.");
+      }
+      // Keep the thumb on the requested position until a poll confirms it.
+      heldMs = target;
+      seekFailed = false;
+      setNote("");
+    } catch (error) {
+      seekFailed = true;
+      heldMs = target;
+      paintPosition(target);
+      setNote("Gagal memindahkan posisi: " + (error.message || "tidak diketahui") + ".", true);
+      // Give the server a few polls to accept it; then show real position.
+      setTimeout(function () {
+        if (heldMs === target) heldMs = null;
+      }, 5000);
+    } finally {
+      seeking = false;
+    }
+  }
+
+  seek.addEventListener("change", commitSeek);
+  seek.addEventListener("pointerup", function () { dragging = false; });
+  seek.addEventListener("pointercancel", function () { dragging = false; });
+
+  poll();
+  setInterval(poll, POLL_MS);
+</script>
+</body>
+</html>

@@ -16,8 +16,8 @@ const COLOR_PREPARING: u32 = 0x8B93A1;
 const COLOR_IDLE: u32 = 0x2B2D31;
 
 const BAR_CELLS: usize = 24;
-const SUBCELL_STEPS: usize = 8;
-const PARTIAL_BLOCKS: [char; 7] = ['▏', '▎', '▍', '▌', '▋', '▊', '▉'];
+const FILLED_CELL: char = '━';
+const PLAYHEAD: char = '●';
 
 const MAX_TITLE_CHARS: usize = 80;
 const MAX_NEXT_ITEMS: usize = 3;
@@ -42,6 +42,7 @@ pub struct PanelView {
     pub thumbnail: Option<String>,
     pub next: Vec<String>,
     pub looping: bool,
+    pub player_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +68,9 @@ pub fn render(view: &PanelView) -> (CreateEmbed, CreateActionRow) {
     (embed, build_controls(view))
 }
 
+/// Weight map: author = small kicker, title = bold, timing line = plain
+/// monospaced text, queue label = bold, queue items = plain. Discord gives the
+/// author/title their weights natively; the description only bolds `Berikutnya`.
 fn render_active_embed(view: &PanelView) -> CreateEmbed {
     let (kicker, color) = match view.status {
         Status::Preparing => ("MENYIAPKAN…", COLOR_PREPARING),
@@ -86,14 +90,22 @@ fn render_active_embed(view: &PanelView) -> CreateEmbed {
         truncate_chars(&collapsed.to_uppercase(), MAX_TITLE_CHARS)
     };
 
+    // One timing line: the strip and its caption stay in the same group, and
+    // requester/loop metadata is a thin suffix instead of a separate block.
     let mut description = format!(
         "`{}`\n{}",
         progress(view.position, view.duration),
         caption(view)
     );
     if let Some(meta) = format_metadata(view.requester, view.looping) {
-        description.push_str("\n\n");
+        description.push_str(" · ");
         description.push_str(&meta);
+    }
+    // A field would add Discord's own padding above and below; keeping the
+    // queue in the description gives one consistent blank line per group.
+    if let Some(list) = format_upcoming(&view.next) {
+        description.push_str("\n\n**Berikutnya**\n");
+        description.push_str(&list);
     }
 
     let mut embed = CreateEmbed::new()
@@ -103,18 +115,15 @@ fn render_active_embed(view: &PanelView) -> CreateEmbed {
         .color(color)
         .footer(CreateEmbedFooter::new("Rustify"));
 
-    // A non-HTTP thumbnail 400s the whole panel edit, so drop it instead.
+    // `image` spans the embed width (~400px) against ~80px for `thumbnail`.
+    // A non-HTTP URL 400s the whole panel edit, so drop it instead.
     if let Some(url) = view
         .thumbnail
         .as_deref()
         .map(str::trim)
         .filter(|url| url.starts_with("http://") || url.starts_with("https://"))
     {
-        embed = embed.thumbnail(url);
-    }
-
-    if let Some(list) = format_upcoming(&view.next) {
-        embed = embed.field("Berikutnya", list, false);
+        embed = embed.image(url);
     }
 
     embed
@@ -154,13 +163,8 @@ fn format_upcoming(next: &[String]) -> Option<String> {
         .map(|item| collapse_whitespace(item))
         .filter(|item| !item.is_empty())
         .take(MAX_NEXT_ITEMS)
-        .enumerate()
-        .map(|(idx, item)| {
-            format!(
-                "{}. {}",
-                idx + 1,
-                truncate_chars(&item, MAX_NEXT_ITEM_CHARS)
-            )
+        .map(|item| {
+            format!("▸ {}", truncate_chars(&item, MAX_NEXT_ITEM_CHARS))
         })
         .collect();
 
@@ -186,35 +190,32 @@ pub fn action(custom_id: &str) -> Option<Action> {
     }
 }
 
-/// Dynamic 24-cell slider with 1/8-cell Unicode block resolution and m:ss timestamps.
+/// Dynamic 24-cell slider with m:ss timestamps.
+///
+/// The panel refreshes roughly every 10s; one cell of a 24-cell bar already
+/// spans about that long on a 4-minute track, so sub-cell glyphs are not worth
+/// the vertical-block artifacts they cause inside Discord's inline code.
 pub fn progress(position: Duration, duration: Option<Duration>) -> String {
     let Some(dur) = duration.filter(|d| !d.is_zero()) else {
-        let bar = format!("●{}", "─".repeat(BAR_CELLS - 1));
+        let bar = format!("{PLAYHEAD}{}", " ".repeat(BAR_CELLS - 1));
         return format!("{}  {bar}  --:--", format_mmss(position));
     };
 
     let pos = position.min(dur);
     let fillable = BAR_CELLS - 1;
-    let max_eighths = fillable * SUBCELL_STEPS;
     let ratio = pos.as_secs_f64() / dur.as_secs_f64();
-    let eighths = (ratio * max_eighths as f64)
+    let filled = (ratio * fillable as f64)
         .round()
-        .clamp(0.0, max_eighths as f64) as usize;
-
-    let full = eighths / SUBCELL_STEPS;
-    let partial = eighths % SUBCELL_STEPS;
-    let remaining = BAR_CELLS - full - usize::from(partial > 0) - 1;
+        .clamp(0.0, fillable as f64) as usize;
 
     let mut bar = String::with_capacity(BAR_CELLS * 4);
-    for _ in 0..full {
-        bar.push('█');
+    for _ in 0..filled {
+        bar.push(FILLED_CELL);
     }
-    if partial > 0 {
-        bar.push(PARTIAL_BLOCKS[partial - 1]);
-    }
-    bar.push('●');
-    for _ in 0..remaining {
-        bar.push('─');
+    bar.push(PLAYHEAD);
+    // Empty cells stay blank: any track glyph reads as one uniform line at 14px.
+    for _ in 0..(BAR_CELLS - filled - 1) {
+        bar.push(' ');
     }
 
     format!("{}  {bar}  {}", format_mmss(pos), format_mmss(dur))
@@ -234,7 +235,7 @@ fn build_controls(view: &PanelView) -> CreateActionRow {
     };
     let loop_label = if view.looping { "Loop aktif" } else { "Loop" };
 
-    let buttons = vec![
+    let mut buttons = vec![
         CreateButton::new(format!("{PREFIX}:pause"))
             .label(pause_label)
             .style(pause_style)
@@ -252,6 +253,11 @@ fn build_controls(view: &PanelView) -> CreateActionRow {
             .style(ButtonStyle::Secondary)
             .disabled(is_idle),
     ];
+
+    // Idle has no track to open; keep its row to the four disabled controls.
+    if let Some(url) = view.player_url.as_deref().filter(|_| !is_idle) {
+        buttons.push(CreateButton::new_link(url).label("Player"));
+    }
 
     CreateActionRow::Buttons(buttons)
 }
@@ -305,22 +311,28 @@ mod tests {
     }
 
     fn extract_bar(rendered: &str) -> &str {
-        rendered
-            .split("  ")
-            .nth(1)
-            .expect("progress string should have three space-delimited segments")
+        let (left, _) = rendered
+            .rsplit_once("  ")
+            .expect("progress string should end with two spaces and a timestamp");
+        let (_, bar) = left
+            .split_once("  ")
+            .expect("progress string should start with a timestamp and two spaces");
+        bar
     }
 
-    fn is_partial_block(c: char) -> bool {
-        PARTIAL_BLOCKS.contains(&c)
+    fn count_cells(bar: &str) -> (usize, usize, usize) {
+        let filled = bar.chars().filter(|&c| c == FILLED_CELL).count();
+        let heads = bar.chars().filter(|&c| c == PLAYHEAD).count();
+        let empty = bar.chars().filter(|&c| c == ' ').count();
+        (filled, heads, empty)
     }
 
-    fn count_cells(bar: &str) -> (usize, usize, usize, usize) {
-        let full = bar.chars().filter(|&c| c == '█').count();
-        let partial = bar.chars().filter(|&c| is_partial_block(c)).count();
-        let heads = bar.chars().filter(|&c| c == '●').count();
-        let empty = bar.chars().filter(|&c| c == '─').count();
-        (full, partial, heads, empty)
+    fn assert_only_bar_glyphs(bar: &str) {
+        assert!(
+            bar.chars()
+                .all(|c| matches!(c, FILLED_CELL | PLAYHEAD | ' ')),
+            "bar must contain only filled cells, playhead, and spaces: {bar:?}"
+        );
     }
 
     fn playing_view() -> PanelView {
@@ -339,15 +351,15 @@ mod tests {
     fn progress_mid_track_shows_filled_bar_and_times() {
         let out = progress(Duration::from_secs(83), Some(Duration::from_secs(225)));
         let bar = extract_bar(&out);
-        let (full, partial, heads, empty) = count_cells(bar);
+        let (filled, heads, empty) = count_cells(bar);
         assert!(
-            (7..=10).contains(&full),
-            "expected 7-10 full cells at ~37%, got {full} in {out:?}"
+            (7..=10).contains(&filled),
+            "expected 7-10 filled cells at ~37%, got {filled} in {out:?}"
         );
-        assert!(partial <= 1, "expected at most one partial cell in {out:?}");
+        assert_only_bar_glyphs(bar);
         assert_eq!(heads, 1, "expected single playhead in {out:?}");
         assert_eq!(
-            full + partial + heads + empty,
+            filled + heads + empty,
             BAR_CELLS,
             "expected total bar width {BAR_CELLS} in {out:?}"
         );
@@ -358,12 +370,12 @@ mod tests {
     #[test]
     fn progress_unknown_duration_pins_playhead_at_start() {
         let out = progress(Duration::ZERO, None);
-        assert_eq!(out, "0:00  ●───────────────────────  --:--");
+        assert_eq!(out, "0:00  ●                         --:--");
         let bar = extract_bar(&out);
-        let (_, partial, heads, empty) = count_cells(bar);
+        let (filled, heads, empty) = count_cells(bar);
         assert_eq!(heads, 1, "expected exactly one playhead in {out:?}");
-        assert_eq!(bar.chars().next(), Some('●'), "head should lead {bar:?}");
-        assert_eq!(partial, 0, "expected no partial cells in {out:?}");
+        assert_eq!(bar.chars().next(), Some(PLAYHEAD), "head should lead {bar:?}");
+        assert_eq!(filled, 0, "expected no filled cells in {out:?}");
         assert_eq!(empty, BAR_CELLS - 1, "expected 23 empty cells in {out:?}");
     }
 
@@ -371,13 +383,12 @@ mod tests {
     fn progress_clamps_position_past_duration() {
         let out = progress(Duration::from_secs(500), Some(Duration::from_secs(120)));
         let bar = extract_bar(&out);
-        let (full, partial, heads, empty) = count_cells(bar);
+        let (filled, heads, empty) = count_cells(bar);
         assert_eq!(
-            full,
+            filled,
             BAR_CELLS - 1,
             "expected full track before end playhead in {out:?}"
         );
-        assert_eq!(partial, 0, "expected no partial cell at end in {out:?}");
         assert_eq!(heads, 1, "expected playhead at end in {out:?}");
         assert_eq!(empty, 0, "expected no remaining cells in {out:?}");
         assert_eq!(
@@ -388,42 +399,43 @@ mod tests {
     }
 
     #[test]
-    fn progress_subcell_resolution_distinguishes_one_percent_steps() {
-        let dur = Some(Duration::from_secs(200));
-        let a = progress(Duration::from_secs(100), dur); // 50%
-        let b = progress(Duration::from_secs(102), dur); // 51%
-        assert_ne!(a, b, "1% step should produce distinct slider strings");
+    fn progress_uses_whole_cells_and_one_playhead_after_fill() {
+        let cases = [
+            (Duration::ZERO, Some(Duration::from_secs(200))),
+            (Duration::from_secs(92), Some(Duration::from_secs(184))),
+            (Duration::from_secs(154), Some(Duration::from_secs(250))),
+            (Duration::from_secs(500), Some(Duration::from_secs(120))),
+            (Duration::ZERO, None),
+        ];
 
-        for out in [&a, &b] {
-            let bar = extract_bar(out);
-            let (full, partial, heads, empty) = count_cells(bar);
+        for (pos, dur) in cases {
+            let out = progress(pos, dur);
+            let bar = extract_bar(&out);
+            let (filled, heads, empty) = count_cells(bar);
+            let head_idx = bar
+                .chars()
+                .position(|c| c == PLAYHEAD)
+                .expect("playhead should exist");
+
+            assert_only_bar_glyphs(bar);
             assert_eq!(heads, 1, "expected single playhead in {out:?}");
             assert_eq!(
-                full + partial + heads + empty,
+                filled + heads + empty,
                 BAR_CELLS,
-                "expected {BAR_CELLS} track cells in {out:?}"
+                "expected {BAR_CELLS} cells in {out:?}"
+            );
+            assert_eq!(
+                head_idx, filled,
+                "playhead index {head_idx} should equal filled cells {filled} in {bar:?}"
             );
         }
     }
 
     #[test]
-    fn progress_mid_track_playhead_index_matches_computed_fill() {
-        let dur = Duration::from_secs(184);
-        let pos = Duration::from_secs(92); // exact 50% -> 92 eighths = 11 full + 4/8 partial
-        let out = progress(pos, Some(dur));
-        let bar = extract_bar(&out);
-        let (full, partial, heads, empty) = count_cells(bar);
-        let head_idx = bar
-            .chars()
-            .position(|c| c == '●')
-            .expect("playhead should exist");
-
-        assert_eq!(heads, 1);
-        assert_eq!(full + partial + heads + empty, BAR_CELLS);
+    fn progress_example_0_37_of_4_17_matches_panel_screenshot() {
         assert_eq!(
-            head_idx,
-            full + partial,
-            "playhead index {head_idx} should follow filled cells ({full} + {partial}) in {bar:?}"
+            progress(Duration::from_secs(37), Some(Duration::from_secs(257))),
+            "0:37  ━━━●                      4:17"
         );
     }
 
@@ -431,12 +443,35 @@ mod tests {
     fn progress_example_2_34_of_4_10() {
         assert_eq!(
             progress(Duration::from_secs(154), Some(Duration::from_secs(250))),
-            "2:34  ██████████████▏●────────  4:10"
+            "2:34  ━━━━━━━━━━━━━━●           4:10"
         );
         assert_eq!(
             progress(Duration::from_secs(95), Some(Duration::from_secs(250))),
-            "1:35  ████████▊●──────────────  4:10"
+            "1:35  ━━━━━━━━━●                4:10"
         );
+    }
+
+    #[test]
+    fn progress_right_timestamp_stays_in_one_column() {
+        let dur = Some(Duration::from_secs(250));
+        let samples = [
+            progress(Duration::ZERO, dur),
+            progress(Duration::from_secs(37), dur),
+            progress(Duration::from_secs(154), dur),
+            progress(Duration::from_secs(249), dur),
+        ];
+        let widths: Vec<usize> = samples.iter().map(|out| out.chars().count()).collect();
+
+        assert!(
+            widths.windows(2).all(|pair| pair[0] == pair[1]),
+            "right timestamp moved: widths {widths:?} in {samples:?}"
+        );
+        for out in &samples {
+            assert!(
+                out.ends_with("  4:10"),
+                "right timestamp column changed in {out:?}"
+            );
+        }
     }
 
     #[test]
@@ -461,15 +496,12 @@ mod tests {
             "unexpected Berikutnya in {embed}"
         );
         assert!(
-            !embed["description"]
-                .as_str()
-                .unwrap_or_default()
-                .contains("--:--"),
-            "unexpected slider in idle {embed}"
-        );
-        assert!(
             embed.get("thumbnail").is_none(),
             "idle must not carry a thumbnail: {embed}"
+        );
+        assert!(
+            embed.get("image").is_none(),
+            "idle must not carry artwork: {embed}"
         );
     }
 
@@ -509,8 +541,60 @@ mod tests {
         assert_eq!(embed["title"], "NIKI — LOWKEY");
         assert_eq!(
             embed["description"],
-            "`2:34  ██████████████▏●────────  4:10`\nSisa 1:36\n\nDiminta oleh <@123456789012345678> · Loop aktif"
+            "`2:34  ━━━━━━━━━━━━━━●           4:10`\nSisa 1:36 · Diminta oleh <@123456789012345678> · Loop aktif"
         );
+        assert_eq!(embed["footer"]["text"], "Rustify");
+    }
+
+    #[test]
+    fn playing_queue_is_appended_with_bold_label() {
+        let mut view = playing_view();
+        view.next = vec![
+            "Hindia — Evaluasi".to_string(),
+            "Tulus — Hati-Hati di Jalan".to_string(),
+        ];
+        let embed = embed_json(&view);
+        assert!(
+            embed.get("fields").is_none(),
+            "Berikutnya must stay inside the description: {embed}"
+        );
+        assert_eq!(
+            embed["description"],
+            "`2:34  ━━━━━━━━━━━━━━●           4:10`\nSisa 1:36 · Diminta oleh <@123456789012345678> · Loop aktif\n\n**Berikutnya**\n▸ Hindia — Evaluasi\n▸ Tulus — Hati-Hati di Jalan"
+        );
+    }
+
+    #[test]
+    fn caption_and_metadata_stay_on_one_line_in_order() {
+        let cases = [
+            (Some(123456789012345678), true, "Sisa 1:36 · Diminta oleh <@123456789012345678> · Loop aktif"),
+            (Some(123456789012345678), false, "Sisa 1:36 · Diminta oleh <@123456789012345678>"),
+            (None, true, "Sisa 1:36 · Loop aktif"),
+            (None, false, "Sisa 1:36"),
+        ];
+
+        for (requester, looping, expected) in cases {
+            let view = PanelView {
+                status: Status::Playing,
+                position: Duration::from_secs(154),
+                duration: Some(Duration::from_secs(250)),
+                requester,
+                looping,
+                ..Default::default()
+            };
+            let embed = embed_json(&view);
+            let description = embed["description"].as_str().expect("description");
+            assert_eq!(
+                description.lines().nth(1),
+                Some(expected),
+                "caption/metadata line mismatch in {description:?}"
+            );
+            assert_eq!(
+                description.lines().count(),
+                2,
+                "caption/metadata must not wrap to a new line: {description:?}"
+            );
+        }
     }
 
     #[test]
@@ -543,7 +627,7 @@ mod tests {
         assert_eq!(embed["title"], "MENYIAPKAN LAGU…");
         assert_eq!(
             embed["description"],
-            "`0:00  ●───────────────────────  --:--`\nMenyiapkan audio\n\nDiminta oleh <@123456789012345678>"
+            "`0:00  ●                         --:--`\nMenyiapkan audio · Diminta oleh <@123456789012345678>"
         );
         assert_eq!(disabled_flags(&view), vec![true, false, false, false]);
     }
@@ -552,7 +636,75 @@ mod tests {
     fn idle_disables_all_four() {
         let view = PanelView::default();
         assert_eq!(disabled_flags(&view), vec![true, true, true, true]);
-        assert!(embed_json(&view).get("thumbnail").is_none());
+        let embed = embed_json(&view);
+        assert!(embed.get("thumbnail").is_none());
+        assert!(embed.get("image").is_none());
+    }
+
+    #[test]
+    fn player_link_is_absent_without_url() {
+        let view = playing_view();
+        let rendered = buttons(&view);
+        assert_eq!(rendered.len(), 4, "expected four buttons: {rendered:?}");
+        assert!(
+            rendered.iter().all(|b| b.get("url").is_none()),
+            "no link button expected: {rendered:?}"
+        );
+        assert_eq!(disabled_flags(&view), vec![false, false, false, false]);
+    }
+
+    #[test]
+    fn player_link_is_fifth_button_when_url_present() {
+        let url = "http://127.0.0.1:64720/abc/42/";
+        let view = PanelView {
+            player_url: Some(url.to_string()),
+            ..playing_view()
+        };
+        let rendered = buttons(&view);
+        assert_eq!(rendered.len(), 5, "expected five buttons: {rendered:?}");
+
+        let link = &rendered[4];
+        assert_eq!(link["style"], 5, "link button style must be 5: {link}");
+        assert_eq!(link["url"], url);
+        assert_eq!(link["label"], "Player");
+        assert!(
+            link.get("custom_id").is_none(),
+            "link button must not carry a custom_id: {link}"
+        );
+    }
+
+    #[test]
+    fn player_link_is_absent_in_idle_even_with_url() {
+        let idle = PanelView {
+            player_url: Some("http://127.0.0.1:64720/abc/42/".to_string()),
+            ..Default::default()
+        };
+        let rendered = buttons(&idle);
+        assert_eq!(rendered.len(), 4, "idle must stay four buttons: {rendered:?}");
+        assert!(
+            rendered.iter().all(|b| b.get("url").is_none()),
+            "idle must not carry a link button: {rendered:?}"
+        );
+        let labels: Vec<&str> = rendered
+            .iter()
+            .map(|b| b["label"].as_str().expect("label"))
+            .collect();
+        assert_eq!(labels, ["Jeda", "Lewati", "Loop", "Acak"]);
+        assert_eq!(disabled_flags(&idle), vec![true, true, true, true]);
+    }
+
+    #[test]
+    fn player_link_is_present_while_preparing() {
+        let view = PanelView {
+            status: Status::Preparing,
+            player_url: Some("http://127.0.0.1:64720/abc/42/".to_string()),
+            ..Default::default()
+        };
+        let rendered = buttons(&view);
+        assert_eq!(rendered.len(), 5);
+        assert_eq!(rendered[4]["url"], "http://127.0.0.1:64720/abc/42/");
+        assert_eq!(rendered[4]["label"], "Player");
+        assert_eq!(disabled_flags(&view), vec![true, false, false, false, false]);
     }
 
     #[test]
@@ -569,10 +721,14 @@ mod tests {
             ..Default::default()
         };
         let embed = embed_json(&view);
-        let field = &embed["fields"][0];
-        assert_eq!(field["name"], "Berikutnya");
-        assert_eq!(field["inline"], false);
-        assert_eq!(field["value"], "1. Satu\n2. Dua\n3. Tiga");
+        assert!(
+            embed.get("fields").is_none(),
+            "Berikutnya must not use an embed field: {embed}"
+        );
+        assert_eq!(
+            embed["description"],
+            "`0:00  ●                         --:--`\nDurasi belum diketahui\n\n**Berikutnya**\n▸ Satu\n▸ Dua\n▸ Tiga"
+        );
     }
 
     #[test]
@@ -585,26 +741,175 @@ mod tests {
         };
         let embed = embed_json(&view);
         assert_eq!(embed["title"], "LAGU BARU INI");
-        assert_eq!(embed["fields"][0]["value"], "1. satu dua");
+        assert_eq!(
+            embed["description"],
+            "`0:00  ●                         --:--`\nDurasi belum diketahui\n\n**Berikutnya**\n▸ satu dua"
+        );
     }
 
     #[test]
-    fn thumbnail_requires_http() {
+    fn render_never_sets_embed_fields_for_any_status() {
+        let mut queued = playing_view();
+        queued.next = vec!["Satu".to_string()];
+
+        let views = [
+            PanelView::default(),
+            PanelView {
+                status: Status::Preparing,
+                next: vec!["Satu".to_string()],
+                ..Default::default()
+            },
+            playing_view(),
+            queued,
+            PanelView {
+                status: Status::Paused,
+                next: vec!["Satu".to_string()],
+                ..Default::default()
+            },
+        ];
+
+        for view in views {
+            let embed = embed_json(&view);
+            assert!(
+                embed.get("fields").is_none(),
+                "unexpected embed field for {:?}: {embed}",
+                view.status
+            );
+        }
+    }
+
+    #[test]
+    fn artwork_uses_http_image_and_never_thumbnail() {
         let bad = PanelView {
             status: Status::Playing,
             thumbnail: Some("ftp://x".to_string()),
             ..Default::default()
         };
-        assert!(embed_json(&bad).get("thumbnail").is_none());
+        let bad_embed = embed_json(&bad);
+        assert!(bad_embed.get("image").is_none());
+        assert!(bad_embed.get("thumbnail").is_none());
 
         let good = PanelView {
             status: Status::Playing,
             thumbnail: Some(" https://x/cover.png ".to_string()),
             ..Default::default()
         };
-        assert_eq!(
-            embed_json(&good)["thumbnail"]["url"],
-            "https://x/cover.png"
+        let good_embed = embed_json(&good);
+        assert_eq!(good_embed["image"]["url"], "https://x/cover.png");
+        assert!(
+            good_embed.get("thumbnail").is_none(),
+            "thumbnail must never be set alongside image: {good_embed}"
         );
+    }
+
+    #[test]
+    fn embed_bar_has_24_cells_and_one_playhead() {
+        let embed = embed_json(&playing_view());
+        let description = embed["description"].as_str().expect("description");
+        let bar = extract_bar(
+            description
+                .lines()
+                .next()
+                .expect("timing line")
+                .trim_matches('`'),
+        );
+        let (filled, heads, empty) = count_cells(bar);
+        assert_only_bar_glyphs(bar);
+        assert_eq!(heads, 1, "expected one playhead in {bar:?}");
+        assert_eq!(
+            filled + heads + empty,
+            BAR_CELLS,
+            "expected 24 cells in {bar:?}"
+        );
+    }
+
+    #[test]
+    fn frozen_strings_hold_across_all_states() {
+        let idle = embed_json(&PanelView::default());
+        assert_eq!(idle["author"]["name"], "IDLE");
+        assert_eq!(idle["title"], "ANTREAN KOSONG");
+        assert_eq!(idle["description"], "Jalankan /play untuk memutar lagu.");
+        assert_eq!(idle["footer"]["text"], "Rustify");
+
+        let preparing = embed_json(&PanelView {
+            status: Status::Preparing,
+            ..Default::default()
+        });
+        assert_eq!(preparing["author"]["name"], "MENYIAPKAN…");
+        assert_eq!(preparing["title"], "MENYIAPKAN LAGU…");
+        assert!(preparing["description"]
+            .as_str()
+            .expect("description")
+            .contains("Menyiapkan audio"));
+
+        let no_duration = embed_json(&PanelView {
+            status: Status::Playing,
+            ..Default::default()
+        });
+        assert_eq!(no_duration["title"], "TANPA JUDUL");
+        assert!(no_duration["description"]
+            .as_str()
+            .expect("description")
+            .contains("Durasi belum diketahui"));
+
+        let paused = PanelView {
+            status: Status::Paused,
+            ..Default::default()
+        };
+        assert_eq!(embed_json(&paused)["author"]["name"], "DIJEDA");
+        assert_eq!(buttons(&paused)[0]["label"], "Lanjut");
+
+        let plain = PanelView {
+            looping: false,
+            ..playing_view()
+        };
+        let labels: Vec<String> = buttons(&plain)
+            .iter()
+            .map(|b| b["label"].as_str().expect("label").to_string())
+            .collect();
+        assert_eq!(labels, ["Jeda", "Lewati", "Loop", "Acak"]);
+
+        let looping = PanelView {
+            looping: true,
+            ..playing_view()
+        };
+        let looping_labels: Vec<String> = buttons(&looping)
+            .iter()
+            .map(|b| b["label"].as_str().expect("label").to_string())
+            .collect();
+        assert_eq!(looping_labels, ["Jeda", "Lewati", "Loop aktif", "Acak"]);
+
+        let description = embed_json(&playing_view())["description"]
+            .as_str()
+            .expect("description")
+            .to_string();
+        assert!(description.contains("Sisa "));
+        assert!(description.contains("Diminta oleh "));
+        assert!(description.contains("Loop aktif"));
+    }
+
+    #[test]
+    fn weight_hierarchy_bolds_only_the_queue_label() {
+        let mut view = playing_view();
+        view.next = vec!["Hindia — Evaluasi".to_string()];
+        let embed = embed_json(&view);
+        let title = embed["title"].as_str().expect("title");
+        let kicker = embed["author"]["name"].as_str().expect("kicker");
+        assert!(!title.contains('*'), "title weight is native: {title:?}");
+        assert!(!kicker.contains('*'), "kicker weight is native: {kicker:?}");
+
+        let description = embed["description"].as_str().expect("description");
+        assert!(
+            description.matches("**").count() == 2
+                && description.contains("**Berikutnya**"),
+            "only the queue label should be bold: {description:?}"
+        );
+        let timing_line = description.lines().next().expect("timing line");
+        assert!(
+            timing_line.starts_with('`') && timing_line.ends_with('`'),
+            "timing line stays plain monospace: {timing_line:?}"
+        );
+        let item = description.lines().last().expect("queue item");
+        assert!(!item.contains('*'), "queue items stay plain: {item:?}");
     }
 }

@@ -6,6 +6,7 @@ mod hf;
 mod instance;
 mod panel;
 mod queue;
+mod web;
 
 use std::sync::Arc;
 
@@ -16,7 +17,7 @@ use serenity::{
     prelude::*,
 };
 use songbird::SerenityInit;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
 use crate::audio::Shared;
@@ -85,6 +86,10 @@ async fn main() {
     let token = settings.token.clone();
     let guild_id = settings.guild_id;
     let state = Shared::new(settings);
+
+    if let Err(error) = web::spawn(Arc::clone(&state)).await {
+        warn!("Player web tidak tersedia: {error}");
+    }
 
     let intents = GatewayIntents::GUILDS | GatewayIntents::GUILD_VOICE_STATES;
 

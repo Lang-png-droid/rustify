@@ -147,6 +147,17 @@ fn youtube_thumbnail(url: &str) -> Option<String> {
     Some(format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"))
 }
 
+/// Artwork order: iTunes artwork (already upgraded) → playable search thumbnail → YouTube still frame.
+fn prefer_artwork(
+    apple_thumb: Option<String>,
+    result_thumb: Option<String>,
+    url: &str,
+) -> Option<String> {
+    apple_thumb
+        .or(result_thumb)
+        .or_else(|| youtube_thumbnail(url))
+}
+
 pub fn looks_like_song(title: &str, duration: Option<Duration>) -> bool {
     if duration.is_some_and(|value| value > Duration::from_secs(15 * 60)) {
         return false;
@@ -414,16 +425,17 @@ pub async fn resolve_query(
             if apple.album.is_none() {
                 apple.album = deezer.album;
             }
-            if apple.thumbnail.is_none() {
-                apple.thumbnail = deezer.thumbnail;
-            }
             if apple.duration.is_none() {
                 apple.duration = deezer.duration;
             }
             Some(apple)
         }
         (Some(apple), None) => Some(apple),
-        (None, deezer) => deezer,
+        (None, Some(mut deezer)) => {
+            deezer.thumbnail = None;
+            Some(deezer)
+        }
+        (None, None) => None,
     };
     let canonical_query = metadata
         .as_ref()
@@ -448,10 +460,11 @@ pub async fn resolve_query(
             .as_ref()
             .and_then(|meta| meta.duration)
             .or(duration),
-        thumbnail: metadata
-            .and_then(|meta| meta.thumbnail)
-            .or(result.thumbnail)
-            .or_else(|| youtube_thumbnail(&result_url)),
+        thumbnail: prefer_artwork(
+            metadata.and_then(|meta| meta.thumbnail),
+            result.thumbnail,
+            &result_url,
+        ),
         url: result_url,
         source,
     };
@@ -688,6 +701,34 @@ mod tests {
         assert_eq!(
             youtube_thumbnail("https://soundcloud.com/artist/song"),
             None
+        );
+    }
+
+    #[test]
+    fn artwork_prefers_itunes_then_result_then_youtube_frame() {
+        let apple = Some("https://itunes.example/600x600bb.jpg".to_string());
+        let result = Some("https://yt.example/thumb.jpg".to_string());
+        let yt = "https://www.youtube.com/watch?v=abc123";
+
+        assert_eq!(
+            prefer_artwork(apple.clone(), result.clone(), yt),
+            apple,
+            "iTunes artwork wins over the playable search thumbnail"
+        );
+        assert_eq!(
+            prefer_artwork(None, result.clone(), yt),
+            result,
+            "no iTunes artwork falls back to the playable search thumbnail"
+        );
+        assert_eq!(
+            prefer_artwork(None, None, yt),
+            Some("https://i.ytimg.com/vi/abc123/hqdefault.jpg".to_string()),
+            "without either, a YouTube URL still yields a still frame"
+        );
+        assert_eq!(
+            prefer_artwork(None, None, "https://soundcloud.com/artist/song"),
+            None,
+            "non-YouTube links without artwork stay empty"
         );
     }
 

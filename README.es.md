@@ -89,14 +89,16 @@ Solo una instancia por ordenador: un segundo inicio sale de inmediato (64719 es 
 
 **Panel**
 
-- Un embed y una fila de cuatro botones por servidor, actualizados en el mismo sitio.
+- Un embed por servidor, actualizado en el mismo sitio, más una fila de botones.
 - Autor: `SEDANG DIPUTAR` / `DIJEDA` / `MENYIAPKAN…` / `IDLE`.
 - Borde lateral: `#F74C00` reproduciendo, `#5865F2` en pausa, `#8B93A1` preparando, `#2B2D31` inactivo.
-- Barra: 24 celdas de `▏▎▍▌▋▊▉`, un cabezal `●`, `m:ss` en los extremos y `--:--` si se desconoce la duración.
+- Barra: 24 celdas, `━` para el tiempo reproducido, un cabezal `●`, celdas vacías por delante, `m:ss` en los extremos y `--:--` si se desconoce la duración.
+- Artwork: imagen del embed a todo el ancho desde iTunes (600×600) o YouTube Music.
+- `Player` abre `http://127.0.0.1:64720/{token}/{guild_id}/` en la máquina que ejecuta el bot: posición en vivo y búsqueda arrastrable.
 - Leyenda: `Sisa m:ss` / `Menyiapkan audio` / `Durasi belum diketahui`.
 - El título se corta en 80 caracteres; si está vacío, `TANPA JUDUL`.
 - `Berikutnya` muestra hasta 3; con la cola vacía, `ANTREAN KOSONG` y `Jalankan /play untuk memutar lagu.`.
-- Botones: `Jeda`/`Lanjut`, `Lewati`, `Loop`/`Loop aktif`, `Acak`.
+- Botones: `Jeda`/`Lanjut`, `Lewati`, `Loop`/`Loop aktif`, `Acak`; se añade un enlace `Player` cuando el reproductor local está activo.
 - Un panel caducado responde "Panel sudah kedaluwarsa, pakai /play lagi."
 - Maqueta: `prototype/panel.html`, mismos glifos y respeta `prefers-reduced-motion`.
 
