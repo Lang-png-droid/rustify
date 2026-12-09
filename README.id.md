@@ -94,11 +94,10 @@ Hanya satu instance per komputer — peluncuran kedua langsung keluar (64719 han
 - Garis tepi: `#F74C00` saat putar, `#5865F2` jeda, `#8B93A1` menyiapkan, `#2B2D31` idle.
 - Strip: 24 sel, `━` untuk bagian terisi, satu playhead `●`, sel sisa kosong, `m:ss` di kedua ujung, `--:--` bila durasi tidak diketahui.
 - Artwork: gambar embed selebar embed dari iTunes (600×600) atau YouTube Music.
-- `Player` membuka `http://127.0.0.1:64720/{token}/{guild_id}/` di mesin yang menjalankan bot: posisi langsung, seek bisa di-drag.
 - Keterangan: `Sisa m:ss` / `Menyiapkan audio` / `Durasi belum diketahui`.
 - Judul dibatasi 80 karakter; yang kosong memakai `TANPA JUDUL`.
 - `Berikutnya` maksimal 3; antrean kosong: `ANTREAN KOSONG` + `Jalankan /play untuk memutar lagu.`.
-- Tombol: `Jeda`/`Lanjut`, `Lewati`, `Loop`/`Loop aktif`, `Acak`; tautan `Player` ditambahkan saat player lokal aktif.
+- Tombol: `Jeda`/`Lanjut`, `Lewati`, `Loop`/`Loop aktif`, `Acak`.
 - Panel lama dibalas "Panel sudah kedaluwarsa, pakai /play lagi."
 - Mockup: `prototype/panel.html`, glyph sama, menghormati `prefers-reduced-motion`.
 

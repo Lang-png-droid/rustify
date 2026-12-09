@@ -94,11 +94,10 @@
 - 侧边色：播放 `#F74C00`，暂停 `#5865F2`，准备 `#8B93A1`，空闲 `#2B2D31`。
 - 进度条：24 格，已播放部分为 `━`，一个 `●` 播放头，前方留空，两端 `m:ss`，时长未知时显示 `--:--`。
 - 封面：使用 iTunes（600×600）或 YouTube Music 的全宽嵌入图片。
-- `Player` 在运行机器人的机器上打开 `http://127.0.0.1:64720/{token}/{guild_id}/`：实时位置，可拖动的进度条。
 - 说明文字：`Sisa m:ss` / `Menyiapkan audio` / `Durasi belum diketahui`。
 - 标题最多 80 个字符，为空时使用 `TANPA JUDUL`。
 - `Berikutnya` 最多列出 3 首；队列为空时显示 `ANTREAN KOSONG` 与 `Jalankan /play untuk memutar lagu.`。
-- 按钮：`Jeda`/`Lanjut`、`Lewati`、`Loop`/`Loop aktif`、`Acak`；本地播放器启动时追加 `Player` 链接。
+- 按钮：`Jeda`/`Lanjut`、`Lewati`、`Loop`/`Loop aktif`、`Acak`。
 - 旧面板回复「Panel sudah kedaluwarsa, pakai /play lagi.」。
 - 原型：`prototype/panel.html`，字形相同，遵循 `prefers-reduced-motion`。
 

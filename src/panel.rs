@@ -42,7 +42,6 @@ pub struct PanelView {
     pub thumbnail: Option<String>,
     pub next: Vec<String>,
     pub looping: bool,
-    pub player_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -235,7 +234,7 @@ fn build_controls(view: &PanelView) -> CreateActionRow {
     };
     let loop_label = if view.looping { "Loop aktif" } else { "Loop" };
 
-    let mut buttons = vec![
+    let buttons = vec![
         CreateButton::new(format!("{PREFIX}:pause"))
             .label(pause_label)
             .style(pause_style)
@@ -253,11 +252,6 @@ fn build_controls(view: &PanelView) -> CreateActionRow {
             .style(ButtonStyle::Secondary)
             .disabled(is_idle),
     ];
-
-    // Idle has no track to open; keep its row to the four disabled controls.
-    if let Some(url) = view.player_url.as_deref().filter(|_| !is_idle) {
-        buttons.push(CreateButton::new_link(url).label("Player"));
-    }
 
     CreateActionRow::Buttons(buttons)
 }
@@ -639,72 +633,6 @@ mod tests {
         let embed = embed_json(&view);
         assert!(embed.get("thumbnail").is_none());
         assert!(embed.get("image").is_none());
-    }
-
-    #[test]
-    fn player_link_is_absent_without_url() {
-        let view = playing_view();
-        let rendered = buttons(&view);
-        assert_eq!(rendered.len(), 4, "expected four buttons: {rendered:?}");
-        assert!(
-            rendered.iter().all(|b| b.get("url").is_none()),
-            "no link button expected: {rendered:?}"
-        );
-        assert_eq!(disabled_flags(&view), vec![false, false, false, false]);
-    }
-
-    #[test]
-    fn player_link_is_fifth_button_when_url_present() {
-        let url = "http://127.0.0.1:64720/abc/42/";
-        let view = PanelView {
-            player_url: Some(url.to_string()),
-            ..playing_view()
-        };
-        let rendered = buttons(&view);
-        assert_eq!(rendered.len(), 5, "expected five buttons: {rendered:?}");
-
-        let link = &rendered[4];
-        assert_eq!(link["style"], 5, "link button style must be 5: {link}");
-        assert_eq!(link["url"], url);
-        assert_eq!(link["label"], "Player");
-        assert!(
-            link.get("custom_id").is_none(),
-            "link button must not carry a custom_id: {link}"
-        );
-    }
-
-    #[test]
-    fn player_link_is_absent_in_idle_even_with_url() {
-        let idle = PanelView {
-            player_url: Some("http://127.0.0.1:64720/abc/42/".to_string()),
-            ..Default::default()
-        };
-        let rendered = buttons(&idle);
-        assert_eq!(rendered.len(), 4, "idle must stay four buttons: {rendered:?}");
-        assert!(
-            rendered.iter().all(|b| b.get("url").is_none()),
-            "idle must not carry a link button: {rendered:?}"
-        );
-        let labels: Vec<&str> = rendered
-            .iter()
-            .map(|b| b["label"].as_str().expect("label"))
-            .collect();
-        assert_eq!(labels, ["Jeda", "Lewati", "Loop", "Acak"]);
-        assert_eq!(disabled_flags(&idle), vec![true, true, true, true]);
-    }
-
-    #[test]
-    fn player_link_is_present_while_preparing() {
-        let view = PanelView {
-            status: Status::Preparing,
-            player_url: Some("http://127.0.0.1:64720/abc/42/".to_string()),
-            ..Default::default()
-        };
-        let rendered = buttons(&view);
-        assert_eq!(rendered.len(), 5);
-        assert_eq!(rendered[4]["url"], "http://127.0.0.1:64720/abc/42/");
-        assert_eq!(rendered[4]["label"], "Player");
-        assert_eq!(disabled_flags(&view), vec![true, false, false, false, false]);
     }
 
     #[test]

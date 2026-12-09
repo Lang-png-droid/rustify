@@ -94,11 +94,10 @@ Only one instance per machine — a second launch exits at once (64719 is only a
 - Side border: `#F74C00` playing, `#5865F2` paused, `#8B93A1` preparing, `#2B2D31` idle.
 - Strip: 24 cells, `━` for played time, one `●` playhead, blank cells ahead, `m:ss` ends, `--:--` when the duration is unknown.
 - Artwork: full-width embed image from iTunes (600×600) or YouTube Music.
-- `Player` opens `http://127.0.0.1:64720/{token}/{guild_id}/` on the machine running the bot: live position, draggable seek.
 - Caption: `Sisa m:ss` / `Menyiapkan audio` / `Durasi belum diketahui`.
 - Title is capped at 80 characters; empty uses `TANPA JUDUL`.
 - `Berikutnya` lists up to 3; an empty queue shows `ANTREAN KOSONG` and `Jalankan /play untuk memutar lagu.`.
-- Buttons: `Jeda`/`Lanjut`, `Lewati`, `Loop`/`Loop aktif`, `Acak`; a `Player` link is added when the local player is up.
+- Buttons: `Jeda`/`Lanjut`, `Lewati`, `Loop`/`Loop aktif`, `Acak`.
 - A stale panel replies "Panel sudah kedaluwarsa, pakai /play lagi."
 - Mockup: `prototype/panel.html`, same glyphs, honours `prefers-reduced-motion`.
 

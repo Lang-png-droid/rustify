@@ -68,17 +68,6 @@ impl Playback {
     }
 }
 
-/// Live playback snapshot consumed by the local web player.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Snapshot {
-    pub title: Option<String>,
-    pub position: Duration,
-    pub duration: Option<Duration>,
-    pub paused: bool,
-    pub playing: bool,
-    pub queue_len: usize,
-}
-
 pub struct Shared {
     pub config: Arc<Config>,
     pub http: Client,
@@ -110,43 +99,6 @@ impl Shared {
 
     fn next_seq(&self) -> u64 {
         self.seq.fetch_add(1, Ordering::Relaxed) + 1
-    }
-
-    /// Live playback state for the local web player.
-    pub async fn snapshot(&self, guild: u64) -> Snapshot {
-        let (position, paused, playing) = match self.playback(guild).await {
-            Playback::Idle => (Duration::ZERO, false, false),
-            Playback::Preparing => (Duration::ZERO, false, true),
-            Playback::Playing(handle) => match handle.get_info().await {
-                Ok(info) => (info.position, matches!(info.playing, PlayMode::Pause), true),
-                Err(_) => (Duration::ZERO, false, true),
-            },
-        };
-        let queues = self.queues.lock().await;
-        let queue = queues.get(&guild);
-        Snapshot {
-            title: queue.and_then(|q| q.current()).map(|track| track.title.clone()),
-            duration: queue.and_then(|q| q.current()).and_then(|track| track.duration),
-            queue_len: queue.map_or(0, GuildQueue::len),
-            position,
-            paused,
-            playing,
-        }
-    }
-
-    /// Moves playback to `target`. Songbird re-resolves an unseekable HTTP
-    /// stream from its retained composer when the target is behind the
-    /// current position.
-    pub async fn seek(&self, guild: u64, target: Duration) -> Result<(), String> {
-        match self.playback(guild).await {
-            Playback::Idle => Err("Tidak ada lagu yang sedang diputar.".to_string()),
-            Playback::Preparing => Err("Lagu sedang disiapkan.".to_string()),
-            Playback::Playing(handle) => handle
-                .seek_async(target)
-                .await
-                .map(|_| ())
-                .map_err(|error| format!("Gagal mencari posisi: {error}")),
-        }
     }
 
     pub(crate) fn ytdl_args(&self) -> Vec<String> {
@@ -364,7 +316,6 @@ impl Shared {
             position,
             ..PanelView::default()
         };
-        view.player_url = crate::web::player_url(guild);
         let queues = self.queues.lock().await;
         if let Some(queue) = queues.get(&guild) {
             if let Some(current) = queue.current() {
