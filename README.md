@@ -58,7 +58,7 @@ Only one instance per machine — a second launch exits at once (64719 is only a
 - At most 100 songs in the queue; `/play` searches are capped at 15 minutes and the queue rejects songs over 30 minutes when the duration is known.
 - `/play` takes title, artist, duration, and cover from Apple Music (iTunes) and Deezer, then audio from YouTube Music (Songs filter) with SoundCloud fallback.
 - `/radio` generates follow-ups with free Pollinations, verified against Apple Music/Deezer, with `HF_SPACE` as fallback.
-- `/stop`, `/leave`, `/loop`, `/shuffle`, and panel buttons need Manage Server or the DJ role; the bot leaves after 5 seconds idle.
+- `/stop`, `/leave`, `/loop`, `/shuffle`, and panel buttons need Manage Server or the DJ role; the bot leaves after 3 minutes idle.
 
 ## Details
 

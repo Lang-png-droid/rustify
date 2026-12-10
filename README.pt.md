@@ -58,7 +58,7 @@ Só uma instância por máquina — a segunda sai na hora (64719 é apenas uma p
 - No máximo 100 músicas na fila; as buscas do `/play` são limitadas a 15 minutos e a fila rejeita músicas acima de 30 minutos quando a duração é conhecida.
 - `/play` pega título, artista, duração e capa do Apple Music (iTunes) e do Deezer, e o áudio do YouTube Music (filtro Songs) com fallback do SoundCloud.
 - `/radio` gera as músicas seguintes com o Pollinations gratuito, verificadas no Apple Music/Deezer, com `HF_SPACE` como fallback.
-- `/stop`, `/leave`, `/loop`, `/shuffle` e os botões do painel exigem Manage Server ou o cargo de DJ; o bot sai após 5 segundos idle.
+- `/stop`, `/leave`, `/loop`, `/shuffle` e os botões do painel exigem Manage Server ou o cargo de DJ; o bot sai após 3 minutos idle.
 
 ## Detalhes
 

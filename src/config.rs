@@ -1,7 +1,7 @@
 use std::{env, time::Duration};
 
 /// How long the bot stays in an empty voice channel.
-pub const IDLE_LEAVE_DELAY: Duration = Duration::from_secs(5);
+pub const IDLE_LEAVE_DELAY: Duration = Duration::from_secs(180);
 
 fn var(name: &str) -> Option<String> {
     env::var(name).ok().filter(|value| !value.trim().is_empty())
@@ -25,5 +25,15 @@ impl Config {
             // Empty means Pollinations only; Spaces are an optional fallback.
             hf_space: var("HF_SPACE").unwrap_or_default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn idle_leave_delay_is_three_minutes() {
+        assert_eq!(IDLE_LEAVE_DELAY, Duration::from_secs(180));
     }
 }

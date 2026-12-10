@@ -79,6 +79,7 @@ pub struct Shared {
     panels: Arc<Mutex<HashMap<u64, PanelSlot>>>,
     panel_ticks: Mutex<HashMap<u64, JoinHandle<()>>>,
     seq: AtomicU64,
+    prefetches: Mutex<HashMap<u64, JoinHandle<()>>>,
 }
 
 impl Shared {
@@ -94,6 +95,7 @@ impl Shared {
             panels: Arc::new(Mutex::new(HashMap::new())),
             panel_ticks: Mutex::new(HashMap::new()),
             seq: AtomicU64::new(0),
+            prefetches: Mutex::new(HashMap::new()),
         })
     }
 
@@ -119,6 +121,38 @@ impl Shared {
     pub async fn cancel_idle(&self, guild: u64) {
         if let Some((_, handle)) = self.timers.lock().await.remove(&guild) {
             handle.abort();
+        }
+    }
+
+    /// Whether the idle timer may fire: nothing is playing or still starting,
+    /// and no queued track waits. A paused track counts as stopped, so pausing
+    /// the last track lets the timer run.
+    async fn idle_ready(&self, guild: u64) -> bool {
+        match self.playback(guild).await {
+            Playback::Idle => {}
+            Playback::Preparing => return false,
+            Playback::Playing(handle) => {
+                let paused = handle
+                    .get_info()
+                    .await
+                    .is_ok_and(|info| matches!(info.playing, PlayMode::Pause));
+                if !paused {
+                    return false;
+                }
+            }
+        }
+        self.queues
+            .lock()
+            .await
+            .get(&guild)
+            .is_none_or(|queue| queue.pending().next().is_none())
+    }
+
+    /// Arms the idle timer when the guild has nothing left to play. Pause uses
+    /// this: the timer must not be held by a pause on the final track.
+    pub async fn arm_idle(self: &Arc<Self>, ctx: &Context, guild: u64) {
+        if self.idle_ready(guild).await {
+            self.start_idle(ctx, guild).await;
         }
     }
 
@@ -149,16 +183,7 @@ impl Shared {
             // Our generation is registered, so drop the entry on every path: a
             // later `cancel_idle` must never abort this finished task.
             state.timers.lock().await.remove(&guild);
-            if state.playback(guild).await.is_active() {
-                return;
-            }
-            let empty = state
-                .queues
-                .lock()
-                .await
-                .get(&guild)
-                .is_none_or(GuildQueue::is_empty);
-            if !empty {
+            if !state.idle_ready(guild).await {
                 return;
             }
 
@@ -176,6 +201,9 @@ impl Shared {
     /// Drops everything the idle timer owns once the bot has left the guild.
     /// The panel slot goes too, so its buttons stop working.
     async fn clear_idle(&self, guild: u64) {
+        if let Some(prefetch) = self.prefetches.lock().await.remove(&guild) {
+            prefetch.abort();
+        }
         self.queues.lock().await.remove(&guild);
         self.playing.lock().await.remove(&guild);
         self.channels.lock().await.remove(&guild);
@@ -191,39 +219,79 @@ impl Shared {
     /// The queue lock serialises this against `advance`, so a track that just
     /// finished can never be played twice and a new track is never stranded.
     pub async fn enqueue(
-        &self,
+        self: &Arc<Self>,
         guild: u64,
         track: QueuedTrack,
     ) -> Result<Option<QueuedTrack>, QueueError> {
         let mut queues = self.queues.lock().await;
         let queue = queues.entry(guild).or_insert_with(GuildQueue::new);
         queue.push(track)?;
-        if queue.current().is_some() || self.playing.lock().await.contains_key(&guild) {
-            return Ok(None);
-        }
-        Ok(queue.next())
+        let next = if queue.current().is_some() || self.playing.lock().await.contains_key(&guild) {
+            None
+        } else {
+            queue.next()
+        };
+        drop(queues);
+        self.prefetch_next(guild).await;
+        Ok(next)
     }
 
     /// Drop a finished track's generation and take the next queued track.
     ///
     /// Both locks are held while the generation is checked: a stale End must
     /// not consume a newer track's queue slot.
-    pub async fn advance(&self, guild: u64, seq: u64) -> Option<QueuedTrack> {
+    pub async fn advance(self: &Arc<Self>, guild: u64, seq: u64) -> Option<QueuedTrack> {
         let mut queues = self.queues.lock().await;
         let mut playing = self.playing.lock().await;
         if playing.get(&guild).is_none_or(|entry| entry.seq != seq) {
             return None;
         }
         playing.remove(&guild);
-        queues.get_mut(&guild).and_then(GuildQueue::next_smooth)
+        let next = queues.get_mut(&guild).and_then(GuildQueue::next_smooth);
+        drop(playing);
+        drop(queues);
+        self.prefetch_next(guild).await;
+        next
     }
 
-    pub async fn skip(&self, guild: u64) -> Option<QueuedTrack> {
-        self.queues
+    pub async fn skip(self: &Arc<Self>, guild: u64) -> Option<QueuedTrack> {
+        let next = self.queues
             .lock()
             .await
             .get_mut(&guild)
-            .and_then(GuildQueue::skip)
+            .and_then(GuildQueue::skip);
+        self.prefetch_next(guild).await;
+        next
+    }
+
+    /// Warms the catalogue metadata cache for the next pending track.
+    /// Stream extraction stays on the `/play` path because stream URLs may
+    /// expire before playback.
+    async fn prefetch_next(self: &Arc<Self>, guild: u64) {
+        let next = self
+            .queues
+            .lock()
+            .await
+            .get(&guild)
+            .and_then(prefetch_candidate);
+        let mut prefetches = self.prefetches.lock().await;
+        if let Some(previous) = prefetches.remove(&guild) {
+            previous.abort();
+        }
+        let Some(track) = next else {
+            return;
+        };
+        let http = self.http.clone();
+        let handle = tokio::spawn(async move {
+            catalog::prefetch_metadata(&http, &track.title).await;
+        });
+        prefetches.insert(guild, handle);
+    }
+
+    async fn cancel_prefetch(&self, guild: u64) {
+        if let Some(prefetch) = self.prefetches.lock().await.remove(&guild) {
+            prefetch.abort();
+        }
     }
 
     /// Serialises playback starts for one guild.
@@ -244,6 +312,7 @@ impl Shared {
         }
     }
     pub async fn forget(self: &Arc<Self>, ctx: &Context, guild: u64) {
+        self.cancel_prefetch(guild).await;
         self.forget_panel(guild).await;
         self.cancel_idle(guild).await;
         self.playing.lock().await.remove(&guild);
@@ -297,7 +366,7 @@ impl Shared {
 
 impl Shared {
     /// Snapshot of queue + playback, ready for `panel::render`.
-    async fn panel_view(&self, guild: u64) -> PanelView {
+    async fn panel_view(&self, ctx: &Context, guild: u64) -> PanelView {
         let (status, position) = match self.playback(guild).await {
             Playback::Idle => (Status::Idle, Duration::ZERO),
             Playback::Preparing => (Status::Preparing, Duration::ZERO),
@@ -316,15 +385,35 @@ impl Shared {
             position,
             ..PanelView::default()
         };
+        let channel = self.channels.lock().await.get(&guild).copied();
+        if let Some(channel) = channel {
+            let bot = ctx.cache.current_user().id;
+            view.listeners = ctx
+                .cache
+                .guild(GuildId::new(guild))
+                .map(|guild| {
+                    guild
+                        .voice_states
+                        .values()
+                        .filter(|state| {
+                            state.user_id != bot && state.channel_id == Some(channel)
+                        })
+                        .count()
+                })
+                .unwrap_or_default();
+        }
         let queues = self.queues.lock().await;
         if let Some(queue) = queues.get(&guild) {
             if let Some(current) = queue.current() {
                 view.title = Some(current.title.clone());
                 view.requester = Some(current.requested_by);
+                view.album = current.album.clone();
+                view.source = Some(current.source.to_string());
                 view.duration = current.duration;
                 view.thumbnail = current.thumbnail.clone();
             }
-            view.next = queue.pending().take(3).map(|t| t.title.clone()).collect();
+            view.queue_total = queue.active_len();
+            view.next = queue.pending().take(5).map(|t| t.title.clone()).collect();
             view.looping = queue.looping();
         }
         view
@@ -371,7 +460,7 @@ impl Shared {
             return;
         };
 
-        let view = self.panel_view(guild).await;
+        let view = self.panel_view(ctx, guild).await;
         let (embed, row) = panel::render(&view);
         let mut posted = slot.message;
         let result = match slot.message {
@@ -514,6 +603,8 @@ pub async fn resolve(
         requested_by,
         duration: track.duration,
         thumbnail: track.thumbnail,
+        album: track.album,
+        source: track.source,
     })
 }
 
@@ -526,6 +617,10 @@ pub fn panel_is_current(current: Option<MessageId>, clicked: MessageId) -> bool 
     current == Some(clicked)
 }
 
+
+fn prefetch_candidate(queue: &GuildQueue) -> Option<QueuedTrack> {
+    queue.pending().next().cloned()
+}
 /// Whether any non-bot user sits in `channel`.
 fn has_listener(ctx: &Context, guild: u64, channel: ChannelId) -> bool {
     let bot = ctx.cache.current_user().id;
@@ -752,5 +847,90 @@ mod tests {
         assert_eq!(state.panel_message(7).await, None);
         assert!(state.channel(7).await.is_none());
         assert!(state.queues.lock().await.get(&7).is_none());
+    }
+    /// Arm rule: idle means no playback generation and no queued successor, not
+    /// merely an empty map. Covers pause/end state without Discord.
+    #[tokio::test]
+    async fn idle_ready_needs_nothing_playing_and_nothing_queued() {
+        let state = shared();
+        assert!(state.idle_ready(7).await);
+
+        state
+            .queues
+            .lock()
+            .await
+            .entry(7)
+            .or_insert_with(GuildQueue::new)
+            .push(QueuedTrack {
+                title: "next".into(),
+                url: "https://example.com/next".into(),
+                requested_by: 1,
+                duration: None,
+                thumbnail: None,
+                album: None,
+                source: "YouTube",
+            })
+            .unwrap();
+        assert!(!state.idle_ready(7).await);
+
+        // Preparing owns the guild even with an empty successor queue.
+        state.queues.lock().await.remove(&7);
+        state.playing.lock().await.insert(
+            7,
+            Playing {
+                seq: 1,
+                handle: None,
+            },
+        );
+        assert!(!state.idle_ready(7).await);
+    }
+
+    /// `/play` cancels through `cancel_idle`: the registered entry (and thus its
+    /// generation) is gone, so the spawned timer sees itself stale and stops.
+    #[tokio::test]
+    async fn cancel_idle_removes_the_timer_generation() {
+        let state = shared();
+        let handle = tokio::spawn(async {
+            sleep(Duration::from_secs(60)).await;
+        });
+        state.timers.lock().await.insert(7, (9, handle));
+
+        state.cancel_idle(7).await;
+
+        assert!(state.timers.lock().await.get(&7).is_none());
+    }
+
+    #[test]
+    fn prefetch_candidate_is_the_front_pending_track() {
+        let mut queue = GuildQueue::new();
+        queue
+            .push(QueuedTrack {
+                title: "Current".to_string(),
+                url: "https://example.com/current".to_string(),
+                requested_by: 1,
+                duration: None,
+                thumbnail: None,
+                album: None,
+                source: "YouTube",
+            })
+            .expect("current track fits");
+        queue.next();
+        queue
+            .push(QueuedTrack {
+                title: "Next".to_string(),
+                url: "https://example.com/next".to_string(),
+                requested_by: 1,
+                duration: None,
+                thumbnail: None,
+                album: None,
+                source: "YouTube",
+            })
+            .expect("next track fits");
+        assert_eq!(
+            prefetch_candidate(&queue).map(|track| track.title),
+            Some("Next".to_string())
+        );
+        queue.next();
+        assert!(prefetch_candidate(&queue).is_none());
     }
 }

@@ -13,6 +13,8 @@ pub struct QueuedTrack {
     pub requested_by: u64,
     pub duration: Option<Duration>,
     pub thumbnail: Option<String>,
+    pub album: Option<String>,
+    pub source: &'static str,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -167,6 +169,13 @@ impl GuildQueue {
         self.len() == 0
     }
 
+    /// Tracks that still have a turn: the current one plus everything pending.
+    /// Looped replay history is excluded so the panel count matches the titles it
+    /// lists.
+    pub fn active_len(&self) -> usize {
+        self.current.is_some() as usize + self.pending.len()
+    }
+
     pub fn current(&self) -> Option<&QueuedTrack> {
         self.current.as_ref()
     }
@@ -242,6 +251,8 @@ mod tests {
             requested_by: 1,
             duration,
             thumbnail: None,
+            album: None,
+            source: "Direct URL",
         }
     }
 
@@ -308,6 +319,21 @@ mod tests {
         q.next();
         assert_eq!(q.len(), 0);
         assert!(q.is_empty());
+    }
+
+    /// Loop history keeps `len` stable but must not inflate the panel count.
+    #[test]
+    fn active_len_excludes_looped_history() {
+        let mut q = GuildQueue::new();
+        assert!(q.toggle_loop());
+        for t in ["a", "b", "c"] {
+            q.push(track(t, None)).unwrap();
+        }
+        q.next();
+        q.next();
+        assert_eq!(q.len(), 3);
+        assert_eq!(q.active_len(), 2);
+        assert_eq!(q.active_len(), q.pending().count() + 1);
     }
 
     #[test]

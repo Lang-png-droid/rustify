@@ -172,9 +172,9 @@ ask 7 '/skip' 'Jalankan /skip. Harapkan: "Lagu dilewati." lalu lagu #2 diputar.'
 ask 8 '/play URL YouTube' 'Jalankan /play https://www.youtube.com/watch?v=dQw4w9WgXcQ. Harapkan: "Lagu ditambahkan ke antrian."'
 ask 9 '/stop' 'Jalankan /stop. Harapkan: "Pemutaran dihentikan dan antrian dikosongkan." (butuh DJ/Manage Server).'
 
-printf '\nMenunggu 6 detik untuk auto-leave...\n'
-sleep 6
-ask 10 'Auto-leave (±6 detik)' 'Bot harus sudah keluar dari kanal suara setelah idle 5 detik.'
+printf '\nMenunggu 180 detik untuk auto-leave...\n'
+sleep 180
+ask 10 'Auto-leave (±3 menit)' 'Bot harus sudah keluar dari kanal suara setelah idle 180 detik.'
 
 ask 11 'Gabung lagi + /leave' 'Gabung kanal suara, /play daft punk get lucky, lalu /leave (butuh DJ/Manage Server). Harapkan: "Rustify telah keluar dari kanal suara."'
 

@@ -58,7 +58,7 @@ Hanya satu instance per komputer — peluncuran kedua langsung keluar (64719 han
 - Maksimal 100 lagu dalam antrean; pencarian `/play` dibatasi 15 menit dan antrean menolak lagu di atas 30 menit bila durasinya diketahui.
 - `/play` mengambil judul, artis, durasi, dan sampul dari Apple Music (iTunes) dan Deezer, lalu audio dari YouTube Music (filter Songs) dengan cadangan SoundCloud.
 - `/radio` membuat lagu lanjutan dengan Pollinations gratis, diverifikasi ke Apple Music/Deezer, dengan `HF_SPACE` sebagai cadangan.
-- `/stop`, `/leave`, `/loop`, `/shuffle`, dan tombol panel butuh Manage Server atau role DJ; bot keluar setelah 5 detik idle.
+- `/stop`, `/leave`, `/loop`, `/shuffle`, dan tombol panel butuh Manage Server atau role DJ; bot keluar setelah 3 menit idle.
 
 ## Detail
 

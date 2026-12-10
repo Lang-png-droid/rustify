@@ -58,7 +58,7 @@
 - 队列最多 100 首；`/play` 搜索上限 15 分钟，时长已知时队列拒绝超过 30 分钟的歌曲。
 - `/play` 从 Apple Music (iTunes) 与 Deezer 取标题、艺术家、时长和封面，再从 YouTube Music（Songs 筛选）取音频，SoundCloud 作为后备。
 - `/radio` 用免费的 Pollinations 生成后续歌曲，经 Apple Music/Deezer 验证，`HF_SPACE` 作为后备。
-- `/stop`、`/leave`、`/loop`、`/shuffle` 及面板按钮需要 Manage Server 或 DJ 角色；空闲 5 秒后机器人离开。
+- `/stop`、`/leave`、`/loop`、`/shuffle` 及面板按钮需要 Manage Server 或 DJ 角色；空闲 3 分钟后机器人离开。
 
 ## 详情
 

@@ -366,6 +366,8 @@ async fn radio(
             requested_by: command.user.id.get(),
             duration: track.duration,
             thumbnail: track.thumbnail,
+            album: track.album,
+            source: track.source,
         });
     }
     if tracks.is_empty() {
@@ -626,7 +628,11 @@ async fn apply_pause(
     sleep(SETTLE).await;
     if pause {
         state.stop_panel_tick(guild).await;
+        // Pausing the last track must not hold the idle timer: arm it under the
+        // same "nothing waiting" rule, so a queued track keeps the bot around.
+        state.arm_idle(ctx, guild).await;
     } else {
+        state.cancel_idle(guild).await;
         state.start_panel_tick(ctx, guild).await;
     }
     state.refresh_panel(ctx, guild).await;

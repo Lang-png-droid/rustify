@@ -58,7 +58,7 @@ Solo una instancia por ordenador: un segundo inicio sale de inmediato (64719 es 
 - Máximo 100 canciones en la cola; las búsquedas de `/play` están limitadas a 15 minutos y la cola rechaza canciones de más de 30 minutos cuando se conoce su duración.
 - `/play` toma título, artista, duración y portada de Apple Music (iTunes) y Deezer, después audio de YouTube Music (filtro Songs) con SoundCloud como respaldo.
 - `/radio` genera canciones posteriores con Pollinations gratuito, verificadas en Apple Music/Deezer, con `HF_SPACE` como respaldo.
-- `/stop`, `/leave`, `/loop`, `/shuffle` y los botones del panel requieren Manage Server o el rol DJ; el bot sale después de 5 segundos inactivo.
+- `/stop`, `/leave`, `/loop`, `/shuffle` y los botones del panel requieren Manage Server o el rol DJ; el bot sale después de 3 minutos inactivo.
 
 ## Detalles
 

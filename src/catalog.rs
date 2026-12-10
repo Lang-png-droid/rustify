@@ -30,16 +30,17 @@ pub struct ResolvedTrack {
     pub duration: Option<Duration>,
     pub thumbnail: Option<String>,
     pub source: &'static str,
+    pub album: Option<String>,
 }
 
 /// Bounded TTL cache for successful `resolve_query` lookups.
-struct QueryCache {
-    entries: HashMap<String, (Instant, ResolvedTrack)>,
+struct QueryCache<T> {
+    entries: HashMap<String, (Instant, T)>,
     ttl: Duration,
     capacity: usize,
 }
 
-impl QueryCache {
+impl<T: Clone> QueryCache<T> {
     fn new(ttl: Duration, capacity: usize) -> Self {
         Self {
             entries: HashMap::new(),
@@ -49,7 +50,7 @@ impl QueryCache {
     }
 
     /// Returns the cached track for `key`, dropping it if expired.
-    fn get(&mut self, key: &str, now: Instant) -> Option<ResolvedTrack> {
+    fn get(&mut self, key: &str, now: Instant) -> Option<T> {
         let (stored, track) = self.entries.get(key)?;
         if now.saturating_duration_since(*stored) < self.ttl {
             return Some(track.clone());
@@ -59,7 +60,7 @@ impl QueryCache {
     }
 
     /// Stores `track`, evicting expired entries then the oldest insertions.
-    fn insert(&mut self, key: String, track: ResolvedTrack, now: Instant) {
+    fn insert(&mut self, key: String, track: T, now: Instant) {
         self.entries
             .retain(|_, (stored, _)| now.saturating_duration_since(*stored) < self.ttl);
         while self.entries.len() >= self.capacity {
@@ -82,7 +83,7 @@ impl QueryCache {
     }
 }
 
-static QUERY_CACHE: LazyLock<Mutex<QueryCache>> =
+static QUERY_CACHE: LazyLock<Mutex<QueryCache<ResolvedTrack>>> =
     LazyLock::new(|| Mutex::new(QueryCache::new(CACHE_TTL, CACHE_CAPACITY)));
 
 fn cache_key(query: &str) -> String {
@@ -101,6 +102,23 @@ fn cache_put(key: String, track: &ResolvedTrack) {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     cache.insert(key, track.clone(), Instant::now());
+}
+
+static METADATA_CACHE: LazyLock<Mutex<QueryCache<SongMetadata>>> =
+    LazyLock::new(|| Mutex::new(QueryCache::new(CACHE_TTL, CACHE_CAPACITY)));
+
+fn metadata_cache_get(key: &str) -> Option<SongMetadata> {
+    let mut cache = METADATA_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    cache.get(key, Instant::now())
+}
+
+fn metadata_cache_put(key: String, metadata: &SongMetadata) {
+    let mut cache = METADATA_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    cache.insert(key, metadata.clone(), Instant::now());
 }
 
 #[derive(Clone, Debug)]
@@ -130,6 +148,18 @@ fn duration_from_seconds(seconds: f64) -> Option<Duration> {
 
 fn format_canonical_query(artist: &str, title: &str) -> String {
     format!("{} - {}", artist.trim(), title.trim())
+}
+
+fn artist_title_query(query: &str) -> Option<(&str, &str)> {
+    let query = query.trim();
+    let (artist, title) = query.split_once(" - ")?;
+    let artist = artist.trim();
+    let title = title.trim();
+    (!artist.is_empty() && !title.is_empty()).then_some((artist, title))
+}
+
+fn metadata_complete(meta: &SongMetadata) -> bool {
+    meta.album.is_some() && meta.duration.is_some()
 }
 
 fn upgrade_artwork(url: &str) -> String {
@@ -217,6 +247,7 @@ async fn apple_search(http: &Client, query: &str) -> Option<SongMetadata> {
             ("media", "music"),
             ("entity", "song"),
             ("limit", "8"),
+            ("country", "ID"),
         ])
         .send()
         .await
@@ -226,9 +257,8 @@ async fn apple_search(http: &Client, query: &str) -> Option<SongMetadata> {
         .ok()?;
     let value: serde_json::Value = serde_json::from_str(&response).ok()?;
     let results = value.get("results")?.as_array()?;
-    results
-        .iter()
-        .filter_map(|item| {
+    pick_best(
+        results.iter().filter_map(|item| {
             Some(SongMetadata {
                 title: item.get("trackName")?.as_str()?.to_string(),
                 artist: item.get("artistName")?.as_str()?.to_string(),
@@ -245,8 +275,9 @@ async fn apple_search(http: &Client, query: &str) -> Option<SongMetadata> {
                     .and_then(|v| v.as_str())
                     .map(upgrade_artwork),
             })
-        })
-        .next()
+        }),
+        |meta| candidate_score(&meta.title, &meta.artist, meta.duration, query),
+    )
 }
 
 async fn deezer_search(http: &Client, query: &str) -> Option<SongMetadata> {
@@ -291,6 +322,22 @@ fn youtube_music_search_url(query: &str) -> Result<String, String> {
     Ok(url.to_string())
 }
 
+fn result_title(result: &songbird::input::metadata::YoutubeDlOutput) -> &str {
+    result
+        .title
+        .as_deref()
+        .or(result.track.as_deref())
+        .unwrap_or("")
+}
+
+fn result_artist(result: &songbird::input::metadata::YoutubeDlOutput) -> &str {
+    result
+        .artist
+        .as_deref()
+        .or(result.uploader.as_deref())
+        .unwrap_or("")
+}
+
 async fn playable_search(
     http: &Client,
     ytdl_args: &[String],
@@ -317,15 +364,22 @@ async fn playable_search(
         let Ok(results) = search.query(SEARCH_RESULTS).await else {
             continue;
         };
-        if let Some(result) = results.into_iter().find(|result| {
-            let title = result
-                .title
-                .as_deref()
-                .or(result.track.as_deref())
-                .unwrap_or("");
-            let duration = result.duration.and_then(duration_from_seconds);
-            search_result_is_usable(title, duration, canonical, query)
-        }) {
+        let best = pick_best(
+            results.into_iter().filter(|result| {
+                let duration = result.duration.and_then(duration_from_seconds);
+                search_result_is_usable(result_title(result), duration, canonical, query)
+            }),
+            |result| {
+                let artist = result_artist(result);
+                candidate_score(
+                    title_without_artist_prefix(artist, result_title(result)),
+                    artist,
+                    result.duration.and_then(duration_from_seconds),
+                    query,
+                )
+            },
+        );
+        if let Some(result) = best {
             return Ok((result, source));
         }
     }
@@ -334,6 +388,86 @@ async fn playable_search(
 
 fn metadata_title(meta: &SongMetadata) -> String {
     format_canonical_query(&meta.artist, &meta.title)
+}
+
+async fn lookup_metadata(http: &Client, query: &str) -> Option<SongMetadata> {
+    let key = cache_key(query);
+    if let Some(cached) = metadata_cache_get(&key) {
+        return Some(cached);
+    }
+    let found = fetch_metadata(http, query).await;
+    if let Some(metadata) = found.as_ref() {
+        metadata_cache_put(key, metadata);
+    }
+    found
+}
+
+async fn fetch_metadata(http: &Client, query: &str) -> Option<SongMetadata> {
+    let apple = apple_search(http, query).await;
+    if apple.as_ref().is_some_and(metadata_complete) {
+        return apple;
+    }
+    let deezer = deezer_search(http, query).await;
+    match (apple, deezer) {
+        (Some(mut apple), Some(deezer)) => {
+            if apple.album.is_none() {
+                apple.album = deezer.album;
+            }
+            if apple.duration.is_none() {
+                apple.duration = deezer.duration;
+            }
+            Some(apple)
+        }
+        (Some(apple), None) => Some(apple),
+        (None, Some(mut deezer)) => {
+            deezer.thumbnail = None;
+            Some(deezer)
+        }
+        (None, None) => None,
+    }
+}
+
+/// Warms the catalogue metadata cache without touching yt-dlp, so a later
+/// `resolve_query` skips the Apple/Deezer round trips but still extracts the
+/// stream itself.
+pub async fn prefetch_metadata(http: &Client, query: &str) {
+    let query = query.trim();
+    if !query.is_empty() {
+        let _ = lookup_metadata(http, query).await;
+    }
+}
+
+fn track_from_result(
+    result: songbird::input::metadata::YoutubeDlOutput,
+    source: &'static str,
+    metadata: Option<SongMetadata>,
+) -> ResolvedTrack {
+    let result_title = result.title.or(result.track).unwrap_or_else(|| {
+        metadata
+            .as_ref()
+            .map(metadata_title)
+            .unwrap_or_else(|| "Lagu".to_string())
+    });
+    let duration = result.duration.and_then(duration_from_seconds);
+    let result_url = result.webpage_url.unwrap_or(result.url);
+    ResolvedTrack {
+        album: metadata.as_ref().and_then(|meta| meta.album.clone()),
+        title: metadata
+            .as_ref()
+            .map(metadata_title)
+            .unwrap_or(result_title),
+        duration: metadata
+            .as_ref()
+            .and_then(|meta| meta.duration)
+            .or(duration),
+        thumbnail: prefer_artwork(
+            metadata.and_then(|meta| meta.thumbnail),
+            result.thumbnail,
+            &result_url,
+        ),
+        url: result_url,
+        source,
+    }
 }
 
 const MATCH_STOPWORDS: &[&str] = &[
@@ -377,6 +511,73 @@ fn text_matches(metadata: &str, query: &str, is_title: bool) -> bool {
     }
 }
 
+/// Highest-scoring candidate; ties keep the earliest (source order wins).
+fn pick_best<T>(items: impl IntoIterator<Item = T>, score: impl Fn(&T) -> i32) -> Option<T> {
+    let mut best: Option<(i32, T)> = None;
+    for item in items {
+        let value = score(&item);
+        if best.as_ref().is_none_or(|(best_score, _)| value > *best_score) {
+            best = Some((value, item));
+        }
+    }
+    best.map(|(_, item)| item)
+}
+
+/// Ranking for search candidates: exact title-word match beats partial
+/// overlap, an artist named in the query boosts the score, and a plausible
+/// song duration acts as a tie-break.
+fn candidate_score(title: &str, artist: &str, duration: Option<Duration>, query: &str) -> i32 {
+    let query_words = meaningful_words(query);
+    let title_words = meaningful_words(title);
+    if query_words.is_empty() || title_words.is_empty() {
+        return 0;
+    }
+    let artist_words = meaningful_words(artist);
+    let artist_matches = !artist_words.is_empty()
+        && artist_words.iter().all(|word| query_words.contains(word));
+    let query_title_words: Vec<String> = if artist_matches {
+        query_words
+            .iter()
+            .filter(|word| !artist_words.contains(word))
+            .cloned()
+            .collect()
+    } else {
+        query_words.clone()
+    };
+    // Query named only the artist; fall back to the full query for the title.
+    let query_title_words = if query_title_words.is_empty() {
+        query_words
+    } else {
+        query_title_words
+    };
+    let matched = query_title_words
+        .iter()
+        .filter(|word| title_words.contains(word))
+        .count();
+    if matched == 0 {
+        return 0;
+    }
+    let mut score = if matched == query_title_words.len() {
+        100
+    } else {
+        matched as i32 * 80 / query_title_words.len() as i32
+    };
+    if title_words.len() == query_title_words.len()
+        && title_words.iter().all(|word| query_title_words.contains(word))
+    {
+        score += 40;
+    }
+    if artist_matches {
+        score += 20;
+    }
+    if duration
+        .is_some_and(|value| (Duration::from_secs(30)..=Duration::from_secs(600)).contains(&value))
+    {
+        score += 2;
+    }
+    score
+}
+
 fn title_without_artist_prefix<'a>(artist: &str, title: &'a str) -> &'a str {
     let Some((prefix, remainder)) = title.split_once(" - ") else {
         return title.trim();
@@ -391,6 +592,24 @@ fn title_without_artist_prefix<'a>(artist: &str, title: &'a str) -> &'a str {
 fn metadata_matches(metadata_artist: &str, metadata_song: &str, artist: &str, title: &str) -> bool {
     let title = title_without_artist_prefix(artist, title);
     text_matches(metadata_artist, artist, false) && text_matches(metadata_song, title, true)
+}
+
+fn speculative_matches_metadata(
+    title: &str,
+    artist: &str,
+    duration: Option<Duration>,
+    metadata: &SongMetadata,
+) -> bool {
+    search_result_is_usable(title, duration, Some(metadata), &metadata_title(metadata))
+        && (artist.trim().is_empty() || artist_words_match(artist, &metadata.artist))
+}
+
+fn artist_words_match(candidate: &str, canonical: &str) -> bool {
+    let mut candidate_words = meaningful_words(candidate);
+    let mut canonical_words = meaningful_words(canonical);
+    candidate_words.sort();
+    canonical_words.sort();
+    !candidate_words.is_empty() && candidate_words == canonical_words
 }
 
 /// Returns true only when Apple Music or Deezer confirms the artist and title.
@@ -415,60 +634,68 @@ pub async fn resolve_query(
     if query.is_empty() {
         return Err("Masukkan judul atau tautan lagu.".to_string());
     }
-    let key = cache_key(query);
-    if let Some(cached) = cache_get(&key) {
+    let raw_key = cache_key(query);
+    if let Some(cached) = cache_get(&raw_key) {
         return Ok(cached);
     }
-    let (apple, deezer) = tokio::join!(apple_search(http, query), deezer_search(http, query));
-    let metadata = match (apple, deezer) {
-        (Some(mut apple), Some(deezer)) => {
-            if apple.album.is_none() {
-                apple.album = deezer.album;
-            }
-            if apple.duration.is_none() {
-                apple.duration = deezer.duration;
-            }
-            Some(apple)
+    let (metadata, speculative) = if let Some((artist, title)) = artist_title_query(query) {
+        let metadata = SongMetadata {
+            artist: artist.to_string(),
+            title: title.to_string(),
+            album: None,
+            duration: None,
+            thumbnail: None,
+        };
+        let canonical_query = metadata_title(&metadata);
+        let key = cache_key(&canonical_query);
+        if let Some(cached) = cache_get(&key) {
+            return Ok(cached);
         }
-        (Some(apple), None) => Some(apple),
-        (None, Some(mut deezer)) => {
-            deezer.thumbnail = None;
-            Some(deezer)
-        }
-        (None, None) => None,
+        let speculative = playable_search(http, ytdl_args, &canonical_query, Some(&metadata)).await;
+        (Some(metadata), speculative)
+    } else {
+        let (metadata, speculative) = tokio::join!(
+            lookup_metadata(http, query),
+            playable_search(http, ytdl_args, query, None)
+        );
+        (metadata, speculative)
     };
+
     let canonical_query = metadata
         .as_ref()
         .map(metadata_title)
         .unwrap_or_else(|| query.to_string());
-    let (result, source) =
-        playable_search(http, ytdl_args, &canonical_query, metadata.as_ref()).await?;
-    let result_title = result.title.or(result.track).unwrap_or_else(|| {
-        metadata
-            .as_ref()
-            .map(metadata_title)
-            .unwrap_or_else(|| "Lagu".to_string())
-    });
-    let duration = result.duration.and_then(duration_from_seconds);
-    let result_url = result.webpage_url.unwrap_or(result.url);
-    let track = ResolvedTrack {
-        title: metadata
-            .as_ref()
-            .map(metadata_title)
-            .unwrap_or(result_title),
-        duration: metadata
-            .as_ref()
-            .and_then(|meta| meta.duration)
-            .or(duration),
-        thumbnail: prefer_artwork(
-            metadata.and_then(|meta| meta.thumbnail),
-            result.thumbnail,
-            &result_url,
-        ),
-        url: result_url,
-        source,
+    let key = cache_key(&canonical_query);
+    if key != raw_key
+        && let Some(cached) = cache_get(&key)
+    {
+        return Ok(cached);
+    }
+
+    let (result, source) = match speculative {
+        Ok((result, source)) => {
+            let title = result_title(&result);
+            let artist = result_artist(&result);
+            let duration = result.duration.and_then(duration_from_seconds);
+            if metadata
+                .as_ref()
+                .is_none_or(|meta| speculative_matches_metadata(title, artist, duration, meta))
+            {
+                (result, source)
+            } else {
+                playable_search(http, ytdl_args, &canonical_query, metadata.as_ref()).await?
+            }
+        }
+        Err(_) if metadata.is_some() => {
+            playable_search(http, ytdl_args, &canonical_query, metadata.as_ref()).await?
+        }
+        Err(error) => return Err(error),
     };
-    cache_put(key, &track);
+    let track = track_from_result(result, source, metadata);
+    cache_put(key.clone(), &track);
+    if raw_key != key {
+        cache_put(raw_key, &track);
+    }
     Ok(track)
 }
 
@@ -551,6 +778,7 @@ pub async fn resolve_url(
             duration: meta.duration,
             thumbnail: meta.thumbnail,
             source,
+            album: meta.album,
         });
     }
     let mut ytdl = YoutubeDl::new(http.clone(), url.to_string()).user_args(ytdl_args.to_vec());
@@ -569,19 +797,13 @@ pub async fn resolve_url(
     if !looks_like_song(&title, duration) {
         return Err("Tautan mengarah ke konten yang bukan lagu.".to_string());
     }
-    let source = if lower.contains("soundcloud.com") {
-        "SoundCloud"
-    } else if lower.contains("deezer.com") {
-        "Deezer"
-    } else {
-        "YouTube"
-    };
     Ok(ResolvedTrack {
         title,
         url: result.webpage_url.unwrap_or(result.url),
         duration,
         thumbnail: result.thumbnail,
-        source,
+        source: "Direct URL",
+        album: None,
     })
 }
 
@@ -653,6 +875,46 @@ mod tests {
     #[test]
     fn canonical_query_joins_artist_and_title() {
         assert_eq!(format_canonical_query("Artist", "Song"), "Artist - Song");
+    }
+
+    #[test]
+    fn artist_title_query_uses_the_user_text_as_canonical_metadata() {
+        let (artist, title) = artist_title_query("  Artist - Song  ").expect("artist and title");
+        assert_eq!((artist, title), ("Artist", "Song"));
+        assert!(artist_title_query("Song").is_none());
+        assert!(artist_title_query("Artist - ").is_none());
+        assert!(artist_title_query(" - Song").is_none());
+    }
+
+    #[test]
+    fn apple_metadata_is_complete_only_with_album_and_duration() {
+        let complete = SongMetadata {
+            title: "Song".to_string(),
+            artist: "Artist".to_string(),
+            album: Some("Album".to_string()),
+            duration: Some(Duration::from_secs(180)),
+            thumbnail: None,
+        };
+        assert!(metadata_complete(&complete));
+        let mut missing_album = complete.clone();
+        missing_album.album = None;
+        assert!(!metadata_complete(&missing_album));
+        let mut missing_duration = complete;
+        missing_duration.duration = None;
+        assert!(!metadata_complete(&missing_duration));
+    }
+
+    #[test]
+    fn speculative_match_rejects_a_different_artist() {
+        let meta = SongMetadata {
+            title: "Song".to_string(),
+            artist: "Artist".to_string(),
+            album: None,
+            duration: Some(Duration::from_secs(180)),
+            thumbnail: None,
+        };
+        assert!(speculative_matches_metadata("Song", "Artist", Some(Duration::from_secs(180)), &meta));
+        assert!(!speculative_matches_metadata("Song", "Other Artist", Some(Duration::from_secs(180)), &meta));
     }
 
     #[test]
@@ -739,6 +1001,7 @@ mod tests {
             duration: None,
             thumbnail: None,
             source: "YouTube",
+            album: None,
         }
     }
 
@@ -881,5 +1144,50 @@ mod tests {
             None,
             query
         ));
+    }
+    #[test]
+    fn candidate_score_exact_title_beats_partial_and_superset() {
+        let query = "Midnight City";
+        let duration = Some(Duration::from_secs(240));
+        let exact = candidate_score("Midnight City", "M83", duration, query);
+        let partial = candidate_score("Midnight", "M83", duration, query);
+        let superset = candidate_score("Midnight City Nights", "M83", duration, query);
+        assert!(exact > partial, "exact {exact} should beat partial {partial}");
+        assert!(
+            exact > superset,
+            "exact {exact} should beat superset {superset}"
+        );
+    }
+
+    #[test]
+    fn candidate_score_artist_in_query_beats_same_title_other_artist() {
+        let ghazali = candidate_score(
+            "Amnesia",
+            "Al Ghazali",
+            Some(Duration::from_secs(218)),
+            "Amnesia Al Ghazali",
+        );
+        let woodz = candidate_score(
+            "Amnesia",
+            "WOODZ",
+            Some(Duration::from_secs(199)),
+            "Amnesia Al Ghazali",
+        );
+        assert!(ghazali > woodz, "artist match {ghazali} should beat {woodz}");
+    }
+
+    #[test]
+    fn pick_best_keeps_first_on_tie_and_artist_query_picks_match() {
+        // Bare "Amnesia": exact-title hits tie, so source order (country=ID) decides.
+        let candidates = [("Amnesia", "Al Ghazali"), ("Amnesia", "WOODZ")];
+        let best = pick_best(candidates, |(title, artist)| {
+            candidate_score(title, artist, None, "Amnesia")
+        });
+        assert_eq!(best, Some(("Amnesia", "Al Ghazali")));
+        // Artist named in the query must outrank the same title by another artist.
+        let best = pick_best(candidates, |(title, artist)| {
+            candidate_score(title, artist, None, "Amnesia Al Ghazali")
+        });
+        assert_eq!(best, Some(("Amnesia", "Al Ghazali")));
     }
 }

@@ -20,8 +20,9 @@ const FILLED_CELL: char = '━';
 const PLAYHEAD: char = '●';
 
 const MAX_TITLE_CHARS: usize = 80;
-const MAX_NEXT_ITEMS: usize = 3;
+const MAX_NEXT_ITEMS: usize = 5;
 const MAX_NEXT_ITEM_CHARS: usize = 120;
+const MAX_META_CHARS: usize = 80;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Status {
@@ -37,6 +38,10 @@ pub struct PanelView {
     pub status: Status,
     pub title: Option<String>,
     pub requester: Option<u64>,
+    pub album: Option<String>,
+    pub source: Option<String>,
+    pub listeners: usize,
+    pub queue_total: usize,
     pub position: Duration,
     pub duration: Option<Duration>,
     pub thumbnail: Option<String>,
@@ -90,13 +95,20 @@ fn render_active_embed(view: &PanelView) -> CreateEmbed {
     };
 
     // One timing line: the strip and its caption stay in the same group, and
-    // requester/loop metadata is a thin suffix instead of a separate block.
+    // Track metadata is a thin suffix instead of a separate block.
     let mut description = format!(
         "`{}`\n{}",
         progress(view.position, view.duration),
         caption(view)
     );
-    if let Some(meta) = format_metadata(view.requester, view.looping) {
+    if let Some(meta) = format_metadata(
+        view.requester,
+        view.album.as_deref(),
+        view.source.as_deref(),
+        view.listeners,
+        view.queue_total,
+        view.looping,
+    ) {
         description.push_str(" · ");
         description.push_str(&meta);
     }
@@ -141,10 +153,38 @@ fn caption(view: &PanelView) -> String {
     }
 }
 
-fn format_metadata(requester: Option<u64>, looping: bool) -> Option<String> {
-    let mut parts = Vec::with_capacity(2);
+fn format_metadata(
+    requester: Option<u64>,
+    album: Option<&str>,
+    source: Option<&str>,
+    listeners: usize,
+    queue_total: usize,
+    looping: bool,
+) -> Option<String> {
+    let mut parts = Vec::with_capacity(6);
+    if let Some(album) = album.map(str::trim).filter(|album| !album.is_empty()) {
+        parts.push(format!(
+            "Album: {}",
+            truncate_chars(&collapse_whitespace(album), MAX_META_CHARS)
+        ));
+    }
+    if let Some(source) = source.map(str::trim).filter(|source| !source.is_empty()) {
+        parts.push(format!(
+            "Source: {}",
+            truncate_chars(&collapse_whitespace(source), MAX_META_CHARS)
+        ));
+    }
     if let Some(id) = requester {
         parts.push(format!("Diminta oleh <@{id}>"));
+    }
+    if listeners > 0 {
+        parts.push(format!(
+            "{listeners} listener{}",
+            if listeners == 1 { "" } else { "s" }
+        ));
+    }
+    if queue_total > 0 {
+        parts.push(format!("Queue: {queue_total}"));
     }
     if looping {
         parts.push("Loop aktif".to_string());
@@ -541,6 +581,56 @@ mod tests {
     }
 
     #[test]
+    fn caption_includes_album_source_listener_and_queue_metadata() {
+        let view = PanelView {
+            status: Status::Playing,
+            duration: Some(Duration::from_secs(250)),
+            album: Some("  Album\nName  ".to_string()),
+            source: Some("YouTube Music".to_string()),
+            listeners: 2,
+            queue_total: 4,
+            ..Default::default()
+        };
+        let description = embed_json(&view)["description"]
+            .as_str()
+            .expect("description")
+            .to_string();
+        assert_eq!(
+            description.lines().nth(1),
+            Some("Sisa 4:10 · Album: Album Name · Source: YouTube Music · 2 listeners · Queue: 4")
+        );
+    }
+
+    #[test]
+    fn caption_truncates_long_album_and_source() {
+        let view = PanelView {
+            status: Status::Playing,
+            title: Some("NIKI — LOWKEY".to_string()),
+            requester: Some(123456789012345678),
+            duration: Some(Duration::from_secs(250)),
+            album: Some("A".repeat(200)),
+            source: Some("S".repeat(200)),
+            ..Default::default()
+        };
+        let description = embed_json(&view)["description"]
+            .as_str()
+            .expect("description")
+            .to_string();
+        assert!(
+            !description.contains(&"A".repeat(100)),
+            "album not truncated in {description:?}"
+        );
+        assert!(
+            !description.contains(&"S".repeat(100)),
+            "source not truncated in {description:?}"
+        );
+        assert!(
+            description.contains('…'),
+            "expected ellipsis in {description:?}"
+        );
+    }
+
+    #[test]
     fn playing_queue_is_appended_with_bold_label() {
         let mut view = playing_view();
         view.next = vec![
@@ -636,7 +726,7 @@ mod tests {
     }
 
     #[test]
-    fn next_lists_three_and_drops_blanks() {
+    fn next_lists_up_to_five_and_drops_blanks() {
         let view = PanelView {
             status: Status::Playing,
             next: vec![
@@ -645,6 +735,8 @@ mod tests {
                 "Dua".to_string(),
                 "Tiga".to_string(),
                 "Empat".to_string(),
+                "Lima".to_string(),
+                "Enam".to_string(),
             ],
             ..Default::default()
         };
@@ -655,8 +747,28 @@ mod tests {
         );
         assert_eq!(
             embed["description"],
-            "`0:00  ●                         --:--`\nDurasi belum diketahui\n\n**Berikutnya**\n▸ Satu\n▸ Dua\n▸ Tiga"
+            "`0:00  ●                         --:--`\nDurasi belum diketahui\n\n**Berikutnya**\n▸ Satu\n▸ Dua\n▸ Tiga\n▸ Empat\n▸ Lima"
         );
+    }
+
+    #[test]
+    fn hundred_item_queue_keeps_description_under_discord_limit() {
+        let view = PanelView {
+            status: Status::Playing,
+            queue_total: 100,
+            next: (0..100)
+                .map(|index| format!("Track {index} {}", "x".repeat(150)))
+                .collect(),
+            ..Default::default()
+        };
+        let embed = embed_json(&view);
+        let description = embed["description"]
+            .as_str()
+            .expect("description");
+        assert!(description.chars().count() < 4096);
+        assert!(description.contains("Queue: 100"));
+        assert_eq!(description.matches("▸ ").count(), MAX_NEXT_ITEMS);
+        assert!(description.contains('…'));
     }
 
     #[test]
@@ -743,6 +855,15 @@ mod tests {
         );
         let (filled, heads, empty) = count_cells(bar);
         assert_only_bar_glyphs(bar);
+        assert!(bar
+            .chars()
+            .all(|glyph| matches!(glyph, FILLED_CELL | PLAYHEAD | ' ')));
+        assert!(description
+            .lines()
+            .next()
+            .expect("timing line")
+            .trim_end_matches('`')
+            .ends_with("  4:10"));
         assert_eq!(heads, 1, "expected one playhead in {bar:?}");
         assert_eq!(
             filled + heads + empty,
