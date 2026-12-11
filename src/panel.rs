@@ -370,6 +370,8 @@ mod tests {
         );
     }
 
+    const LONG_SOURCE: &str = "SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS";
+
     fn playing_view() -> PanelView {
         PanelView {
             status: Status::Playing,
@@ -614,7 +616,7 @@ mod tests {
             requester: Some(123456789012345678),
             duration: Some(Duration::from_secs(250)),
             album: Some("A".repeat(200)),
-            source: Some("SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS"),
+            source: Some(LONG_SOURCE),
             ..Default::default()
         };
         let description = embed_json(&view)["description"]
@@ -758,22 +760,39 @@ mod tests {
 
     #[test]
     fn hundred_item_queue_keeps_description_under_discord_limit() {
+        // Worst case per state change: every optional metadata slot filled at
+        // its cap, a full 100-track queue, and every listed title at the
+        // per-item cap. A description built from these inputs must stay well
+        // under Discord's 4096-char description limit.
         let view = PanelView {
             status: Status::Playing,
+            requester: Some(u64::MAX),
+            album: Some("a".repeat(MAX_META_CHARS)),
+            source: Some(LONG_SOURCE),
+            listeners: 1000,
             queue_total: 100,
+            looping: true,
             next: (0..100)
                 .map(|index| format!("Track {index} {}", "x".repeat(150)))
                 .collect(),
             ..Default::default()
         };
         let embed = embed_json(&view);
-        let description = embed["description"]
-            .as_str()
-            .expect("description");
-        assert!(description.chars().count() < 4096);
+        let description = embed["description"].as_str().expect("description");
+        assert!(
+            description.chars().count() < 4096,
+            "description overflowed Discord's limit: {} chars",
+            description.chars().count()
+        );
         assert!(description.contains("Queue: 100"));
         assert_eq!(description.matches("▸ ").count(), MAX_NEXT_ITEMS);
-        assert!(description.contains('…'));
+        assert!(description.contains('…'), "expected truncation: {description:?}");
+        for line in description.lines().filter(|line| line.starts_with("▸ ")) {
+            assert!(
+                line.chars().count() <= MAX_NEXT_ITEM_CHARS + "▸ ".len(),
+                "queue line exceeded its cap: {line:?}"
+            );
+        }
     }
 
     #[test]
@@ -903,9 +922,6 @@ mod tests {
         );
         let (filled, heads, empty) = count_cells(bar);
         assert_only_bar_glyphs(bar);
-        assert!(bar
-            .chars()
-            .all(|glyph| matches!(glyph, FILLED_CELL | PLAYHEAD | ' ')));
         assert!(description
             .lines()
             .next()

@@ -13,5 +13,8 @@ smoke-summary.md
 # Agent instructions (local only)
 AGENTS.md
 
+# Local scratch (agent artifacts, fixtures)
+.scratch/
+
 # Agent worktrees (Orca/dispatch)
 rustify-*/

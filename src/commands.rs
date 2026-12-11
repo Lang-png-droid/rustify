@@ -621,8 +621,16 @@ async fn apply_pause(
     handle: &TrackHandle,
     pause: bool,
 ) -> Result<(), String> {
-    let result = if pause { handle.pause() } else { handle.play() };
-    result.map_err(|error| error.to_string())?;
+    if pause {
+        handle.pause().map_err(|error| error.to_string())?;
+    } else {
+        // Resume under the gate: cancelling and restarting playback must not
+        // interleave with an idle timer's final check, or the timer leaves a
+        // session the user just resumed.
+        let _gate = state.gate(guild).await;
+        state.cancel_idle(guild).await;
+        handle.play().map_err(|error| error.to_string())?;
+    }
     sleep(SETTLE).await;
     if pause {
         state.stop_panel_tick(guild).await;
@@ -630,7 +638,6 @@ async fn apply_pause(
         // same "nothing waiting" rule, so a queued track keeps the bot around.
         state.arm_idle(ctx, guild).await;
     } else {
-        state.cancel_idle(guild).await;
         state.start_panel_tick(ctx, guild).await;
     }
     state.refresh_panel(ctx, guild).await;

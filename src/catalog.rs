@@ -366,6 +366,98 @@ fn metadata_from_itunes_item(item: &serde_json::Value) -> Option<SongMetadata> {
     })
 }
 
+/// Reads `__NEXT_DATA__` from a Spotify embed page and maps its entity.
+fn spotify_metadata_from_embed(html: &str) -> Result<SongMetadata, &'static str> {
+    const INVALID: &str = "Metadata lagu tidak valid.";
+    const SCRIPT: &str = "<script id=\"__NEXT_DATA__\"";
+    let start = html.find(SCRIPT).ok_or(INVALID)?;
+    let body = &html[start + SCRIPT.len()..];
+    let json_start = body.find('>').ok_or(INVALID)? + 1;
+    let json_end = json_start + body[json_start..].find("</script>").ok_or(INVALID)?;
+    let value: serde_json::Value =
+        serde_json::from_str(&body[json_start..json_end]).map_err(|_| INVALID)?;
+    let entity = value
+        .pointer("/props/pageProps/state/data/entity")
+        .ok_or(INVALID)?;
+    spotify_entity_metadata(entity).ok_or("Judul lagu tidak tersedia.")
+}
+
+/// Maps one Spotify embed entity. Artist, album, and playlist links play the
+/// first (top) track in the embed's `trackList`.
+fn spotify_entity_metadata(entity: &serde_json::Value) -> Option<SongMetadata> {
+    if entity.get("type").and_then(|value| value.as_str()) == Some("track") {
+        return Some(SongMetadata {
+            title: entity
+                .get("title")
+                .or_else(|| entity.get("name"))?
+                .as_str()?
+                .to_string(),
+            artist: spotify_artists(entity),
+            album: entity
+                .get("album")
+                .and_then(|album| album.get("name"))
+                .and_then(|value| value.as_str())
+                .map(str::to_string),
+            duration: spotify_duration(entity),
+            thumbnail: spotify_thumbnail(entity),
+        });
+    }
+    // Artist, album, and playlist links play their first (top) track.
+    let first = entity.get("trackList")?.as_array()?.first()?;
+    Some(SongMetadata {
+        title: first.get("title")?.as_str()?.to_string(),
+        artist: first
+            .get("subtitle")
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .to_string(),
+        album: None,
+        duration: spotify_duration(first),
+        thumbnail: spotify_thumbnail(entity),
+    })
+}
+
+fn spotify_artists(entity: &serde_json::Value) -> String {
+    entity
+        .get("artists")
+        .and_then(|artists| artists.as_array())
+        .map(|artists| {
+            artists
+                .iter()
+                .filter_map(|artist| artist.get("name").and_then(|value| value.as_str()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default()
+}
+
+/// Spotify embed durations are milliseconds (213560 is a 3:33 track).
+fn spotify_duration(entity: &serde_json::Value) -> Option<Duration> {
+    entity
+        .get("duration")
+        .and_then(|value| value.as_u64())
+        .filter(|millis| *millis > 0)
+        .map(Duration::from_millis)
+}
+
+fn spotify_thumbnail(entity: &serde_json::Value) -> Option<String> {
+    entity
+        .get("visualIdentity")
+        .and_then(|identity| identity.get("image"))
+        .and_then(|images| images.as_array())
+        .and_then(|images| {
+            images.iter().max_by_key(|image| {
+                image
+                    .get("maxWidth")
+                    .and_then(|value| value.as_u64())
+                    .unwrap_or(0)
+            })
+        })
+        .and_then(|image| image.get("url"))
+        .and_then(|value| value.as_str())
+        .map(str::to_string)
+}
+
 async fn apple_search(http: &Client, query: &str) -> Option<SongMetadata> {
     let value = get_json(
         http,
@@ -770,6 +862,11 @@ pub async fn resolve_query(
         return Ok(cached);
     }
     let (metadata, speculative) = if let Some((artist, title)) = artist_title_query(query) {
+        // Manual `artist - title` input is trusted as canonical: skipping the
+        // Apple/Deezer round trip keeps the hot `/play` path to one yt-dlp
+        // search. Tradeoff: no album or artwork enrichment, and an input that
+        // merely contains " - " is filtered as typed; `/play <artist> <title>`
+        // is the correction path when a bare title is mis-detected.
         let metadata = SongMetadata {
             artist: artist.to_string(),
             title: title.to_string(),
@@ -844,7 +941,23 @@ fn direct_source(url: &str) -> Option<&'static str> {
     .find_map(|(host, label)| url.contains(host).then_some(label))
 }
 
-/// Resolve a supported direct URL, enriching Apple Music links through iTunes.
+/// Extracts `(type, id)` from a Spotify link, ignoring query, fragment, and locale prefix.
+fn spotify_link(url: &str) -> Option<(&'static str, &str)> {
+    const KINDS: [&str; 4] = ["track", "album", "playlist", "artist"];
+    let start = url.find("open.spotify.com/")? + "open.spotify.com/".len();
+    let path = url[start..].split(['?', '#']).next()?;
+    let mut segments = path.split('/').filter(|segment| !segment.is_empty());
+    let id = segments.next_back()?;
+    let kind = segments.find(|segment| KINDS.iter().any(|kind| segment.eq_ignore_ascii_case(kind)))?;
+    let kind = KINDS
+        .iter()
+        .find(|candidate| kind.eq_ignore_ascii_case(candidate))?;
+    id.bytes()
+        .all(|byte| byte.is_ascii_alphanumeric())
+        .then_some((*kind, id))
+}
+
+/// Resolve a supported direct URL, enriching Apple Music and Spotify links.
 pub async fn resolve_url(
     http: &Client,
     ytdl_args: &[String],
@@ -880,6 +993,30 @@ pub async fn resolve_url(
             .ok_or_else(|| "Lagu tidak ditemukan di Apple Music.".to_string())?;
         let meta = metadata_from_itunes_item(item)
             .ok_or_else(|| "Judul lagu tidak tersedia.".to_string())?;
+        let query = metadata_title(&meta);
+        let (result, source) = playable_search(http, ytdl_args, &query, Some(&meta)).await?;
+        return Ok(ResolvedTrack {
+            title: query,
+            url: result_url(result.webpage_url, result.url),
+            duration: meta.duration,
+            thumbnail: meta.thumbnail,
+            source,
+            album: meta.album,
+        });
+    }
+    if lower.contains("open.spotify.com") {
+        let (kind, id) = spotify_link(url)
+            .ok_or_else(|| "Tautan Spotify tidak memuat ID lagu.".to_string())?;
+        let html = http
+            .get(format!("https://open.spotify.com/embed/{kind}/{id}"))
+            .timeout(METADATA_TIMEOUT)
+            .send()
+            .await
+            .map_err(|_| "Metadata lagu tidak dapat diambil.".to_string())?
+            .text()
+            .await
+            .map_err(|_| "Metadata lagu tidak dapat dibaca.".to_string())?;
+        let meta = spotify_metadata_from_embed(&html).map_err(str::to_string)?;
         let query = metadata_title(&meta);
         let (result, source) = playable_search(http, ytdl_args, &query, Some(&meta)).await?;
         return Ok(ResolvedTrack {
@@ -1400,5 +1537,39 @@ mod tests {
         );
         assert_eq!(direct_source("https://www.deezer.com/track/1"), Some("Deezer"));
         assert_eq!(direct_source("https://example.com/x"), None);
+    }
+
+    #[test]
+    fn spotify_embed_metadata_maps_tracks_and_top_tracks() {
+        let track_html = r#"<script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"state":{"data":{"entity":{
+            "type":"track",
+            "title":"Never Gonna Give You Up",
+            "artists":[{"name":"Rick Astley","uri":"spotify:artist:0gxyHStUsqpMadRV0Di1Qt"}],
+            "duration":213560
+        }}}}}}</script>"#;
+        let track = spotify_metadata_from_embed(track_html).expect("track embed");
+        assert_eq!(track.title, "Never Gonna Give You Up");
+        assert_eq!(track.artist, "Rick Astley");
+        assert_eq!(track.duration, Some(Duration::from_millis(213560)));
+
+        let artist_html = r#"<script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"state":{"data":{"entity":{
+            "type":"artist",
+            "title":"Raim Laode",
+            "trackList":[{"title":"iqro'","subtitle":"Raim Laode","duration":234229}]
+        }}}}}}</script>"#;
+        let artist = spotify_metadata_from_embed(artist_html).expect("artist embed");
+        assert_eq!(artist.title, "iqro'");
+        assert_eq!(artist.artist, "Raim Laode");
+        assert_eq!(artist.duration, Some(Duration::from_millis(234229)));
+
+        assert_eq!(
+            spotify_link("https://open.spotify.com/artist/5LcNPa8f8bRmZqELgoRFkN?si=b67113cf2da64ee5"),
+            Some(("artist", "5LcNPa8f8bRmZqELgoRFkN"))
+        );
+        assert_eq!(
+            spotify_link("https://open.spotify.com/intl-id/album/1ATL5GLyefJaxhQzSPVrLX#frag"),
+            Some(("album", "1ATL5GLyefJaxhQzSPVrLX"))
+        );
+        assert!(spotify_link("https://open.spotify.com/track/").is_none());
     }
 }
