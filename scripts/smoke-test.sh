@@ -36,7 +36,8 @@ STEP_NAMES=(
   '/skip'
   '/play URL YouTube'
   '/stop'
-  'Auto-leave (±6 detik)'
+  'Auto-leave (3 menit: kosongkan kanal, tunggu bot keluar sendiri)'
+  'Batal timer: /play lagu, tunggu 10 detik, bot tetap di kanal'
   'Gabung lagi + /leave'
 )
 STEP_RESULTS=()
@@ -174,9 +175,10 @@ ask 9 '/stop' 'Jalankan /stop. Harapkan: "Pemutaran dihentikan dan antrian dikos
 
 printf '\nMenunggu 180 detik untuk auto-leave...\n'
 sleep 180
-ask 10 'Auto-leave (±3 menit)' 'Bot harus sudah keluar dari kanal suara setelah idle 180 detik.'
+ask 10 'Auto-leave (3 menit: kosongkan kanal, tunggu bot keluar sendiri)' 'Bot harus sudah keluar dari kanal suara setelah idle 180 detik.'
+ask 11 'Batal timer: /play lagu, tunggu 10 detik, bot tetap di kanal' 'Setelah bot mulai menunggu auto-leave, jalankan /play lalu hentikan lagu. Harapkan: bot TETAP di kanal (timer batal).'
 
-ask 11 'Gabung lagi + /leave' 'Gabung kanal suara, /play daft punk get lucky, lalu /leave (butuh DJ/Manage Server). Harapkan: "Rustify telah keluar dari kanal suara."'
+ask 12 'Gabung lagi + /leave' 'Gabung kanal suara, /play daft punk get lucky, lalu /leave (butuh DJ/Manage Server). Harapkan: "Rustify telah keluar dari kanal suara."'
 
 printf '\nSelesai. Menghentikan bot dan menulis ringkasan...\n'
 exit 0

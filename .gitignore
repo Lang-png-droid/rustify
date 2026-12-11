@@ -12,3 +12,6 @@ smoke-summary.md
 
 # Agent instructions (local only)
 AGENTS.md
+
+# Agent worktrees (Orca/dispatch)
+rustify-*/
