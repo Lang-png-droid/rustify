@@ -79,7 +79,7 @@ pub struct Shared {
     panels: Arc<Mutex<HashMap<u64, PanelSlot>>>,
     panel_ticks: Mutex<HashMap<u64, JoinHandle<()>>>,
     seq: AtomicU64,
-    prefetches: Mutex<HashMap<u64, JoinHandle<()>>>,
+    prefetches: Mutex<HashMap<u64, (String, JoinHandle<()>)>>,
 }
 
 impl Shared {
@@ -258,9 +258,12 @@ impl Shared {
         next
     }
 
-    /// Warms the catalogue metadata cache for the next pending track.
-    /// Stream extraction stays on the `/play` path because stream URLs may
-    /// expire before playback.
+    /// Warms the metadata and search caches for the next pending track while
+    /// the current one plays. Stream extraction stays on the playback path
+    /// because signed stream URLs expire before playback; only the stable
+    /// identity (watch page and metadata) is kept, under the resolve-cache
+    /// TTL, and cache reads drop expired entries. A prefetch for the same
+    /// front track is kept; any other is aborted (skip, queue change, stop).
     async fn prefetch_next(self: &Arc<Self>, guild: u64) {
         let next = self
             .queues
@@ -268,22 +271,31 @@ impl Shared {
             .await
             .get(&guild)
             .and_then(prefetch_candidate);
-        let mut prefetches = self.prefetches.lock().await;
-        if let Some(previous) = prefetches.remove(&guild) {
-            previous.abort();
-        }
         let Some(track) = next else {
+            self.cancel_prefetch(guild).await;
             return;
         };
+        let mut prefetches = self.prefetches.lock().await;
+        if let Some((title, handle)) = prefetches.get(&guild)
+            && !handle.is_finished()
+            && title == &track.title
+        {
+            return;
+        }
+        if let Some((_, previous)) = prefetches.remove(&guild) {
+            previous.abort();
+        }
         let http = self.http.clone();
+        let args = self.ytdl_args();
+        let title = track.title.clone();
         let handle = tokio::spawn(async move {
-            catalog::prefetch_metadata(&http, &track.title).await;
+            catalog::prefetch_query(&http, &args, &title).await;
         });
-        prefetches.insert(guild, handle);
+        prefetches.insert(guild, (track.title, handle));
     }
 
     async fn cancel_prefetch(&self, guild: u64) {
-        if let Some(prefetch) = self.prefetches.lock().await.remove(&guild) {
+        if let Some((_, prefetch)) = self.prefetches.lock().await.remove(&guild) {
             prefetch.abort();
         }
     }
@@ -697,6 +709,7 @@ impl Shared {
         drop(call);
         self.channels.lock().await.insert(guild, channel);
         self.start_panel_tick(ctx, guild).await;
+        self.prefetch_next(guild).await;
         Ok(())
     }
 }

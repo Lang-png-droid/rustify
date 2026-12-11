@@ -131,6 +131,96 @@ fn metadata_cache_put(key: String, metadata: &SongMetadata) {
     });
 }
 
+/// Identity-only copy of a `playable_search` hit.
+///
+/// The stream URL is deliberately absent: it expires, so a hit keeps the
+/// stable watch page instead and playback re-extracts from it.
+#[derive(Clone)]
+struct SearchHit {
+    title: String,
+    artist: String,
+    duration: Option<f64>,
+    thumbnail: Option<String>,
+    url: String,
+    source: &'static str,
+}
+
+impl SearchHit {
+    /// `None` for an empty title or a raw stream URL; neither is safe to replay.
+    fn from_result(
+        result: &songbird::input::metadata::YoutubeDlOutput,
+        source: &'static str,
+    ) -> Option<Self> {
+        let title = result_title(result);
+        let url = result_url(result.webpage_url.clone(), result.url.clone());
+        if title.is_empty() || direct_source(&url.to_lowercase()).is_none() {
+            return None;
+        }
+        Some(Self {
+            title: title.to_string(),
+            artist: result_artist(result).to_string(),
+            duration: result.duration,
+            thumbnail: result.thumbnail.clone(),
+            url,
+            source,
+        })
+    }
+
+    /// The watch page doubles as the stream URL slot; playback extracts fresh.
+    fn into_result(self) -> songbird::input::metadata::YoutubeDlOutput {
+        songbird::input::metadata::YoutubeDlOutput {
+            artist: Some(self.artist),
+            album: None,
+            channel: None,
+            duration: self.duration,
+            filesize: None,
+            http_headers: None,
+            release_date: None,
+            thumbnail: self.thumbnail,
+            title: Some(self.title),
+            track: None,
+            upload_date: None,
+            uploader: None,
+            url: self.url.clone(),
+            webpage_url: Some(self.url),
+            protocol: None,
+        }
+    }
+
+    /// Re-applies the search filter, so a stricter canonical query cannot
+    /// inherit the hit of an earlier, looser speculative search.
+    fn matches(&self, canonical: Option<&SongMetadata>, query: &str) -> bool {
+        search_result_is_usable(
+            &self.title,
+            self.duration.and_then(duration_from_seconds),
+            canonical,
+            query,
+        )
+    }
+}
+
+/// `playable_search` hits, keyed by raw query and the canonical filter that
+/// shaped the pick. TTL and capacity match the resolve cache.
+static SEARCH_CACHE: LazyLock<Mutex<QueryCache<SearchHit>>> =
+    LazyLock::new(|| Mutex::new(QueryCache::new(CACHE_TTL, CACHE_CAPACITY)));
+
+fn search_cache_key(query: &str, canonical: Option<&SongMetadata>) -> String {
+    match canonical {
+        Some(meta) => format!("{}\u{1}{}", cache_key(query), metadata_title(meta)),
+        None => cache_key(query),
+    }
+}
+
+fn search_cache_get(key: &str) -> Option<SearchHit> {
+    with_cache(&SEARCH_CACHE, |cache| cache.get(key, Instant::now()))
+}
+
+fn search_cache_put(key: &str, hit: SearchHit) {
+    with_cache(&SEARCH_CACHE, |cache| {
+        cache.insert(key.to_string(), hit, Instant::now());
+    });
+}
+
 #[derive(Clone, Debug)]
 struct SongMetadata {
     title: String,
@@ -359,6 +449,12 @@ async fn playable_search(
     query: &str,
     canonical: Option<&SongMetadata>,
 ) -> Result<(songbird::input::metadata::YoutubeDlOutput, &'static str), String> {
+    let key = search_cache_key(query, canonical);
+    if let Some(hit) = search_cache_get(&key)
+        && hit.matches(canonical, query)
+    {
+        return Ok((hit.clone().into_result(), hit.source));
+    }
     let youtube_music = youtube_music_search_url(query)?;
     let sources: [(&str, String, bool); 2] = [
         ("YouTube Music", youtube_music, true),
@@ -395,6 +491,9 @@ async fn playable_search(
             },
         );
         if let Some(result) = best {
+            if let Some(hit) = SearchHit::from_result(&result, source) {
+                search_cache_put(&key, hit);
+            }
             return Ok((result, source));
         }
     }
@@ -449,6 +548,22 @@ pub async fn prefetch_metadata(http: &Client, query: &str) {
     let query = query.trim();
     if !query.is_empty() {
         let _ = lookup_metadata(http, query).await;
+    }
+}
+
+/// Warms the metadata and search caches for a queued track. `playable_search`
+/// keeps identity fields only, so no stream URL is held; a later `/play` of the
+/// same canonical query returns from cache, and playback still extracts fresh.
+///
+/// ponytail: the resolve-cache TTL (10 min) bounds reuse; pre-extracting audio
+/// needs songbird to expose a reusable stream slot, which it does not.
+pub async fn prefetch_query(http: &Client, ytdl_args: &[String], query: &str) {
+    let query = query.trim();
+    if !query.is_empty() {
+        let _ = tokio::join!(
+            prefetch_metadata(http, query),
+            playable_search(http, ytdl_args, query, None)
+        );
     }
 }
 
@@ -905,6 +1020,93 @@ mod tests {
         };
         assert!(speculative_matches_metadata("Song", "Artist", Some(Duration::from_secs(180)), &meta));
         assert!(!speculative_matches_metadata("Song", "Other Artist", Some(Duration::from_secs(180)), &meta));
+        assert!(!speculative_matches_metadata("Totally Different", "Artist", Some(Duration::from_secs(180)), &meta));
+        assert!(!speculative_matches_metadata("Song", "Artist", Some(Duration::from_secs(400)), &meta));
+    }
+
+    fn ytdl_result(
+        title: &str,
+        artist: &str,
+        duration: Option<f64>,
+        webpage_url: Option<&str>,
+        url: &str,
+    ) -> songbird::input::metadata::YoutubeDlOutput {
+        songbird::input::metadata::YoutubeDlOutput {
+            artist: Some(artist.to_string()),
+            album: None,
+            channel: None,
+            duration,
+            filesize: None,
+            http_headers: None,
+            release_date: None,
+            thumbnail: None,
+            title: Some(title.to_string()),
+            track: None,
+            upload_date: None,
+            uploader: None,
+            url: url.to_string(),
+            webpage_url: webpage_url.map(str::to_string),
+            protocol: None,
+        }
+    }
+
+    #[test]
+    fn search_cache_key_normalizes_query_and_separates_canonical_filter() {
+        let meta = SongMetadata {
+            title: "Song".to_string(),
+            artist: "Artist".to_string(),
+            album: None,
+            duration: None,
+            thumbnail: None,
+        };
+        assert_eq!(search_cache_key("  Artist - Song ", None), "artist - song");
+        assert_eq!(
+            search_cache_key("Artist - Song", None),
+            search_cache_key("  artist - song  ", None)
+        );
+        assert_ne!(
+            search_cache_key("Artist - Song", Some(&meta)),
+            search_cache_key("Artist - Song", None),
+            "a canonical filter changes which hit is cached"
+        );
+    }
+
+    #[test]
+    fn search_hit_keeps_the_watch_page_and_reapplies_the_filter() {
+        let meta = SongMetadata {
+            title: "Song".to_string(),
+            artist: "Artist".to_string(),
+            album: None,
+            duration: Some(Duration::from_secs(200)),
+            thumbnail: None,
+        };
+        let result = ytdl_result(
+            "Song",
+            "Artist",
+            Some(200.0),
+            Some("https://www.youtube.com/watch?v=abc"),
+            "https://rr1---sn.googlevideo.com/videoplayback?expire=1",
+        );
+        let hit = SearchHit::from_result(&result, "YouTube Music").expect("cacheable hit");
+        assert!(hit.matches(Some(&meta), "Artist - Song"));
+        let restored = hit.into_result();
+        assert_eq!(restored.url, "https://www.youtube.com/watch?v=abc");
+        assert_eq!(
+            restored.webpage_url.as_deref(),
+            Some("https://www.youtube.com/watch?v=abc")
+        );
+    }
+
+    #[test]
+    fn search_hit_rejects_an_expiring_stream_url() {
+        let result = ytdl_result(
+            "Song",
+            "Artist",
+            Some(200.0),
+            None,
+            "https://rr1---sn.googlevideo.com/videoplayback?expire=1",
+        );
+        assert!(SearchHit::from_result(&result, "YouTube Music").is_none());
     }
 
     #[test]
