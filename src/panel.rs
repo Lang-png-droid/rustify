@@ -39,7 +39,7 @@ pub struct PanelView {
     pub title: Option<String>,
     pub requester: Option<u64>,
     pub album: Option<String>,
-    pub source: Option<String>,
+    pub source: Option<&'static str>,
     pub listeners: usize,
     pub queue_total: usize,
     pub position: Duration,
@@ -104,7 +104,7 @@ fn render_active_embed(view: &PanelView) -> CreateEmbed {
     if let Some(meta) = format_metadata(
         view.requester,
         view.album.as_deref(),
-        view.source.as_deref(),
+        view.source,
         view.listeners,
         view.queue_total,
         view.looping,
@@ -586,7 +586,7 @@ mod tests {
             status: Status::Playing,
             duration: Some(Duration::from_secs(250)),
             album: Some("  Album\nName  ".to_string()),
-            source: Some("YouTube Music".to_string()),
+            source: Some("YouTube Music"),
             listeners: 2,
             queue_total: 4,
             ..Default::default()
@@ -609,7 +609,7 @@ mod tests {
             requester: Some(123456789012345678),
             duration: Some(Duration::from_secs(250)),
             album: Some("A".repeat(200)),
-            source: Some("S".repeat(200)),
+            source: Some("SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS"),
             ..Default::default()
         };
         let description = embed_json(&view)["description"]

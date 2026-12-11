@@ -406,7 +406,7 @@ impl Shared {
                 view.title = Some(current.title.clone());
                 view.requester = Some(current.requested_by);
                 view.album = current.album.clone();
-                view.source = Some(current.source.to_string());
+                view.source = Some(current.source);
                 view.duration = current.duration;
                 view.thumbnail = current.thumbnail.clone();
             }
