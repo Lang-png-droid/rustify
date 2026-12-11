@@ -81,8 +81,8 @@ async fn main() {
             std::process::exit(1);
         }
     };
-    let settings = config::Config::from_env();
-    let token = settings.token.clone();
+    let mut settings = config::Config::from_env();
+    let token = std::mem::take(&mut settings.token);
     let guild_id = settings.guild_id;
     let state = Shared::new(settings);
 

@@ -13,7 +13,7 @@ use crate::config::Config;
 
 const POLLINATIONS: &str = "https://text.pollinations.ai/openai";
 const POLLINATIONS_TIMEOUT: Duration = Duration::from_secs(30);
-const TIMEOUT: Duration = Duration::from_secs(120);
+const SPACE_TIMEOUT: Duration = Duration::from_secs(120);
 /// Hard cap before the caller's own `count` is applied.
 const MAX_SUGGESTIONS: usize = 10;
 
@@ -166,7 +166,7 @@ async fn suggest_from(
 ) -> Result<Vec<SuggestedSong>, String> {
     let endpoint = space_endpoint(space);
     let body = json!({ "data": [prompt, []] });
-    let content = tokio::time::timeout(TIMEOUT, async {
+    let content = tokio::time::timeout(SPACE_TIMEOUT, async {
         let response = http
             .post(&endpoint)
             .header("Content-Type", "application/json")
@@ -288,17 +288,6 @@ fn parse_gradio_data(raw: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-fn title_without_artist_prefix<'a>(artist: &str, title: &'a str) -> &'a str {
-    let Some((prefix, remainder)) = title.split_once(" - ") else {
-        return title;
-    };
-    if prefix.trim().eq_ignore_ascii_case(artist.trim()) {
-        remainder.trim()
-    } else {
-        title.trim()
-    }
-}
-
 /// Reads a JSON array out of a bare, fenced, or prose-wrapped model reply.
 ///
 /// Entries with an empty artist or title are dropped, repeats are collapsed
@@ -320,7 +309,7 @@ pub fn parse_suggestions(raw: &str) -> Result<Vec<SuggestedSong>, String> {
         if artist.is_empty() || title.is_empty() {
             continue;
         }
-        let title = title_without_artist_prefix(artist, title);
+        let title = crate::catalog::title_without_artist_prefix(artist, title);
         if songs.iter().any(|song| {
             song.artist.eq_ignore_ascii_case(artist) && song.title.eq_ignore_ascii_case(title)
         }) {

@@ -20,7 +20,7 @@ const FILLED_CELL: char = '━';
 const PLAYHEAD: char = '●';
 
 const MAX_TITLE_CHARS: usize = 80;
-const MAX_NEXT_ITEMS: usize = 5;
+pub(crate) const MAX_NEXT_ITEMS: usize = 5;
 const MAX_NEXT_ITEM_CHARS: usize = 120;
 const MAX_META_CHARS: usize = 80;
 

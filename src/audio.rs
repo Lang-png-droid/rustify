@@ -132,11 +132,7 @@ impl Shared {
             Playback::Idle => {}
             Playback::Preparing => return false,
             Playback::Playing(handle) => {
-                let paused = handle
-                    .get_info()
-                    .await
-                    .is_ok_and(|info| matches!(info.playing, PlayMode::Pause));
-                if !paused {
+                if !is_paused(&handle).await {
                     return false;
                 }
             }
@@ -411,7 +407,11 @@ impl Shared {
                 view.thumbnail = current.thumbnail.clone();
             }
             view.queue_total = queue.active_len();
-            view.next = queue.pending().take(5).map(|t| t.title.clone()).collect();
+            view.next = queue
+                .pending()
+                .take(panel::MAX_NEXT_ITEMS)
+                .map(|t| t.title.clone())
+                .collect();
             view.looping = queue.looping();
         }
         view
@@ -553,11 +553,7 @@ impl Shared {
                 match state.playback(guild).await {
                     // Pause and Idle both stop the ticker; resume restarts it.
                     Playback::Playing(handle) => {
-                        let paused = handle
-                            .get_info()
-                            .await
-                            .is_ok_and(|info| matches!(info.playing, PlayMode::Pause));
-                        if paused {
+                        if is_paused(&handle).await {
                             return;
                         }
                         state.refresh_panel(&ctx, guild).await;
@@ -615,6 +611,13 @@ pub fn panel_is_current(current: Option<MessageId>, clicked: MessageId) -> bool 
     current == Some(clicked)
 }
 
+/// Whether the track is paused rather than playing or stopped.
+pub(crate) async fn is_paused(track: &TrackHandle) -> bool {
+    track
+        .get_info()
+        .await
+        .is_ok_and(|info| matches!(info.playing, PlayMode::Pause))
+}
 
 fn prefetch_candidate(queue: &GuildQueue) -> Option<QueuedTrack> {
     queue.pending().next().cloned()

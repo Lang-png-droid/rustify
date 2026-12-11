@@ -155,6 +155,7 @@ impl GuildQueue {
         }
     }
 
+    #[allow(dead_code)]
     pub fn clear(&mut self) {
         self.current = None;
         self.pending.clear();
@@ -230,7 +231,7 @@ fn smooth_score(from_title: &str, from_duration: Option<Duration>, candidate: &Q
     }
     score += 5 * shared_words(from_title, &candidate.title).min(3) as i32;
     if let (Some(a), Some(b)) = (from_duration, candidate.duration) {
-        let gap = a.max(b) - a.min(b);
+        let gap = a.abs_diff(b);
         if gap <= Duration::from_secs(15) {
             score += 5;
         } else if gap > Duration::from_secs(600) {
@@ -252,7 +253,7 @@ mod tests {
             duration,
             thumbnail: None,
             album: None,
-            source: "Direct URL",
+            source: "YouTube",
         }
     }
 

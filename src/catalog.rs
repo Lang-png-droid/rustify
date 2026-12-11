@@ -19,8 +19,21 @@ const MUSIC_VIDEO_MARKERS: [&str; 7] = [
     "video klip",
     "video clip",
 ];
+const NON_SONG_MARKERS: [&str; 7] = [
+    "trailer",
+    "teaser",
+    "reaction",
+    "tutorial",
+    "full album",
+    "live stream",
+    "podcast",
+];
 const CACHE_TTL: Duration = Duration::from_secs(10 * 60);
 const CACHE_CAPACITY: usize = 128;
+const DURATION_TOLERANCE: Duration = Duration::from_secs(25);
+const MAX_METADATA_SECONDS: f64 = 86_400.0;
+const MAX_SONG_DURATION: Duration = Duration::from_secs(15 * 60);
+const APPLE_RESULT_LIMIT: &str = "8";
 
 /// A playable track enriched with canonical catalogue metadata.
 #[derive(Clone)]
@@ -90,35 +103,32 @@ fn cache_key(query: &str) -> String {
     query.trim().to_lowercase()
 }
 
+fn with_cache<T, R>(cache: &Mutex<QueryCache<T>>, f: impl FnOnce(&mut QueryCache<T>) -> R) -> R {
+    let mut cache = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    f(&mut cache)
+}
+
 fn cache_get(key: &str) -> Option<ResolvedTrack> {
-    let mut cache = QUERY_CACHE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    cache.get(key, Instant::now())
+    with_cache(&QUERY_CACHE, |cache| cache.get(key, Instant::now()))
 }
 
 fn cache_put(key: String, track: &ResolvedTrack) {
-    let mut cache = QUERY_CACHE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    cache.insert(key, track.clone(), Instant::now());
+    with_cache(&QUERY_CACHE, |cache| {
+        cache.insert(key, track.clone(), Instant::now());
+    });
 }
 
 static METADATA_CACHE: LazyLock<Mutex<QueryCache<SongMetadata>>> =
     LazyLock::new(|| Mutex::new(QueryCache::new(CACHE_TTL, CACHE_CAPACITY)));
 
 fn metadata_cache_get(key: &str) -> Option<SongMetadata> {
-    let mut cache = METADATA_CACHE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    cache.get(key, Instant::now())
+    with_cache(&METADATA_CACHE, |cache| cache.get(key, Instant::now()))
 }
 
 fn metadata_cache_put(key: String, metadata: &SongMetadata) {
-    let mut cache = METADATA_CACHE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    cache.insert(key, metadata.clone(), Instant::now());
+    with_cache(&METADATA_CACHE, |cache| {
+        cache.insert(key, metadata.clone(), Instant::now());
+    });
 }
 
 #[derive(Clone, Debug)]
@@ -133,14 +143,14 @@ struct SongMetadata {
 fn duration_matches(candidate: Option<Duration>, canonical: Option<Duration>) -> bool {
     match (candidate, canonical) {
         (Some(candidate), Some(canonical)) => {
-            candidate.abs_diff(canonical) <= Duration::from_secs(25)
+            candidate.abs_diff(canonical) <= DURATION_TOLERANCE
         }
         _ => true,
     }
 }
 
 fn duration_from_seconds(seconds: f64) -> Option<Duration> {
-    if !(0.0..=86_400.0).contains(&seconds) {
+    if !(0.0..=MAX_METADATA_SECONDS).contains(&seconds) {
         return None;
     }
     Some(Duration::from_secs_f64(seconds))
@@ -189,21 +199,11 @@ fn prefer_artwork(
 }
 
 pub fn looks_like_song(title: &str, duration: Option<Duration>) -> bool {
-    if duration.is_some_and(|value| value > Duration::from_secs(15 * 60)) {
+    if duration.is_some_and(|value| value > MAX_SONG_DURATION) {
         return false;
     }
     let lower = title.to_lowercase();
-    ![
-        "trailer",
-        "teaser",
-        "reaction",
-        "tutorial",
-        "full album",
-        "live stream",
-        "podcast",
-    ]
-    .iter()
-    .any(|term| lower.contains(term))
+    !NON_SONG_MARKERS.iter().any(|term| lower.contains(term))
 }
 
 /// Music videos are rejected even when the canonical catalogue matched them.
@@ -238,60 +238,70 @@ fn search_result_is_usable(
     }
 }
 
-async fn apple_search(http: &Client, query: &str) -> Option<SongMetadata> {
+async fn get_json(http: &Client, url: &str, params: &[(&str, &str)]) -> Option<serde_json::Value> {
     let response = http
-        .get("https://itunes.apple.com/search")
+        .get(url)
         .timeout(METADATA_TIMEOUT)
-        .query(&[
-            ("term", query),
-            ("media", "music"),
-            ("entity", "song"),
-            ("limit", "8"),
-            ("country", "ID"),
-        ])
+        .query(params)
         .send()
         .await
         .ok()?
         .text()
         .await
         .ok()?;
-    let value: serde_json::Value = serde_json::from_str(&response).ok()?;
+    serde_json::from_str(&response).ok()
+}
+
+/// Maps one iTunes Search API item; `None` when it carries no usable title.
+fn metadata_from_itunes_item(item: &serde_json::Value) -> Option<SongMetadata> {
+    Some(SongMetadata {
+        title: item.get("trackName")?.as_str()?.to_string(),
+        artist: item
+            .get("artistName")
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .to_string(),
+        album: item
+            .get("collectionName")
+            .and_then(|value| value.as_str())
+            .map(str::to_string),
+        duration: item
+            .get("trackTimeMillis")
+            .and_then(|value| value.as_u64())
+            .map(Duration::from_millis),
+        thumbnail: item
+            .get("artworkUrl100")
+            .and_then(|value| value.as_str())
+            .map(upgrade_artwork),
+    })
+}
+
+async fn apple_search(http: &Client, query: &str) -> Option<SongMetadata> {
+    let value = get_json(
+        http,
+        "https://itunes.apple.com/search",
+        &[
+            ("term", query),
+            ("media", "music"),
+            ("entity", "song"),
+            ("limit", APPLE_RESULT_LIMIT),
+            ("country", "ID"),
+        ],
+    )
+    .await?;
     let results = value.get("results")?.as_array()?;
+    // Items without an artist name are skipped, as before the mapper existed.
     pick_best(
-        results.iter().filter_map(|item| {
-            Some(SongMetadata {
-                title: item.get("trackName")?.as_str()?.to_string(),
-                artist: item.get("artistName")?.as_str()?.to_string(),
-                album: item
-                    .get("collectionName")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string),
-                duration: item
-                    .get("trackTimeMillis")
-                    .and_then(|v| v.as_u64())
-                    .map(Duration::from_millis),
-                thumbnail: item
-                    .get("artworkUrl100")
-                    .and_then(|v| v.as_str())
-                    .map(upgrade_artwork),
-            })
-        }),
+        results
+            .iter()
+            .filter(|item| item.get("artistName").and_then(|value| value.as_str()).is_some())
+            .filter_map(metadata_from_itunes_item),
         |meta| candidate_score(&meta.title, &meta.artist, meta.duration, query),
     )
 }
 
 async fn deezer_search(http: &Client, query: &str) -> Option<SongMetadata> {
-    let response = http
-        .get("https://api.deezer.com/search")
-        .timeout(METADATA_TIMEOUT)
-        .query(&[("q", query)])
-        .send()
-        .await
-        .ok()?
-        .text()
-        .await
-        .ok()?;
-    let value: serde_json::Value = serde_json::from_str(&response).ok()?;
+    let value = get_json(http, "https://api.deezer.com/search", &[("q", query)]).await?;
     let item = value.get("data")?.as_array()?.first()?;
     Some(SongMetadata {
         title: item.get("title")?.as_str()?.to_string(),
@@ -336,6 +346,11 @@ fn result_artist(result: &songbird::input::metadata::YoutubeDlOutput) -> &str {
         .as_deref()
         .or(result.uploader.as_deref())
         .unwrap_or("")
+}
+
+/// Watch-page link when yt-dlp reports one; fall back to the stream URL.
+fn result_url(webpage_url: Option<String>, url: String) -> String {
+    webpage_url.unwrap_or(url)
 }
 
 async fn playable_search(
@@ -442,14 +457,15 @@ fn track_from_result(
     source: &'static str,
     metadata: Option<SongMetadata>,
 ) -> ResolvedTrack {
-    let result_title = result.title.or(result.track).unwrap_or_else(|| {
-        metadata
+    let result_title = match result_title(&result) {
+        "" => metadata
             .as_ref()
             .map(metadata_title)
-            .unwrap_or_else(|| "Lagu".to_string())
-    });
+            .unwrap_or_else(|| "Lagu".to_string()),
+        text => text.to_string(),
+    };
     let duration = result.duration.and_then(duration_from_seconds);
-    let result_url = result.webpage_url.unwrap_or(result.url);
+    let track_url = result_url(result.webpage_url, result.url);
     ResolvedTrack {
         album: metadata.as_ref().and_then(|meta| meta.album.clone()),
         title: metadata
@@ -463,9 +479,9 @@ fn track_from_result(
         thumbnail: prefer_artwork(
             metadata.and_then(|meta| meta.thumbnail),
             result.thumbnail,
-            &result_url,
+            &track_url,
         ),
-        url: result_url,
+        url: track_url,
         source,
     }
 }
@@ -578,7 +594,7 @@ fn candidate_score(title: &str, artist: &str, duration: Option<Duration>, query:
     score
 }
 
-fn title_without_artist_prefix<'a>(artist: &str, title: &'a str) -> &'a str {
+pub(crate) fn title_without_artist_prefix<'a>(artist: &str, title: &'a str) -> &'a str {
     let Some((prefix, remainder)) = title.split_once(" - ") else {
         return title.trim();
     };
@@ -747,35 +763,13 @@ pub async fn resolve_url(
             .and_then(|v| v.as_array())
             .and_then(|v| v.iter().find(|x| x.get("trackName").is_some()))
             .ok_or_else(|| "Lagu tidak ditemukan di Apple Music.".to_string())?;
-        let meta = SongMetadata {
-            title: item
-                .get("trackName")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| "Judul lagu tidak tersedia.".to_string())?
-                .to_string(),
-            artist: item
-                .get("artistName")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
-            album: item
-                .get("collectionName")
-                .and_then(|v| v.as_str())
-                .map(str::to_string),
-            duration: item
-                .get("trackTimeMillis")
-                .and_then(|v| v.as_u64())
-                .map(Duration::from_millis),
-            thumbnail: item
-                .get("artworkUrl100")
-                .and_then(|v| v.as_str())
-                .map(upgrade_artwork),
-        };
+        let meta = metadata_from_itunes_item(item)
+            .ok_or_else(|| "Judul lagu tidak tersedia.".to_string())?;
         let query = metadata_title(&meta);
         let (result, source) = playable_search(http, ytdl_args, &query, Some(&meta)).await?;
         return Ok(ResolvedTrack {
             title: query,
-            url: result.webpage_url.unwrap_or(result.url),
+            url: result_url(result.webpage_url, result.url),
             duration: meta.duration,
             thumbnail: meta.thumbnail,
             source,
@@ -793,17 +787,17 @@ pub async fn resolve_url(
     let result = results
         .pop()
         .ok_or_else(|| "Tautan lagu tidak menghasilkan audio.".to_string())?;
-    let title = result
-        .title
-        .or(result.track)
-        .unwrap_or_else(|| "Lagu".to_string());
+    let title = match result_title(&result) {
+        "" => "Lagu".to_string(),
+        text => text.to_string(),
+    };
     let duration = result.duration.and_then(duration_from_seconds);
     if !looks_like_song(&title, duration) {
         return Err("Tautan mengarah ke konten yang bukan lagu.".to_string());
     }
     Ok(ResolvedTrack {
         title,
-        url: result.webpage_url.unwrap_or(result.url),
+        url: result_url(result.webpage_url, result.url),
         duration,
         thumbnail: result.thumbnail,
         source,
@@ -838,15 +832,7 @@ mod tests {
 
     #[test]
     fn song_filter_rejects_obvious_non_songs_and_long_duration() {
-        for title in [
-            "trailer",
-            "teaser",
-            "reaction",
-            "tutorial",
-            "full album",
-            "live stream",
-            "podcast",
-        ] {
+        for title in NON_SONG_MARKERS {
             assert!(!looks_like_song(title, Some(Duration::from_secs(120))));
         }
         assert!(!looks_like_song(

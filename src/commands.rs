@@ -6,12 +6,12 @@ use serenity::all::{
     CreateInteractionResponseMessage, EditInteractionResponse, GuildId, Member, Permissions,
     RoleId,
 };
-use songbird::tracks::{PlayMode, TrackHandle};
+use songbird::tracks::TrackHandle;
 use tokio::{task::JoinSet, time::sleep};
 use tracing::{error, warn};
 
 use crate::{
-    audio::{Playback, Shared, panel_is_current},
+    audio::{Playback, Shared, is_paused, panel_is_current},
     catalog, hf,
     panel::{self, Action},
     queue::{GuildQueue, MAX_DURATION, MAX_TRACKS, QueueError, QueuedTrack},
@@ -313,11 +313,9 @@ async fn radio(
 
     let mut checks = JoinSet::new();
     for song in songs {
-        let artist = song.artist.clone();
-        let title = song.title.clone();
         let http = state.http.clone();
         checks.spawn(async move {
-            let known = catalog::is_known_song(&http, &artist, &title).await;
+            let known = catalog::is_known_song(&http, &song.artist, &song.title).await;
             (song, known)
         });
     }
@@ -660,9 +658,6 @@ async fn stop(
     {
         let _gate = state.gate(guild).await;
         let mut queues = state.queues.lock().await;
-        if let Some(queue) = queues.get_mut(&guild) {
-            queue.clear();
-        }
         queues.remove(&guild);
         drop(queues);
         state.stop(ctx, guild).await;
@@ -777,6 +772,19 @@ async fn shuffle(
     reply(ctx, command, "Antrian diacak.", false).await
 }
 
+/// Sends an ephemeral reply to a button click, logging any failure.
+async fn respond_ephemeral(component: &ComponentInteraction, ctx: &Context, content: &str) {
+    let response = CreateInteractionResponseMessage::new()
+        .content(content)
+        .ephemeral(true);
+    if let Err(error) = component
+        .create_response(&ctx.http, CreateInteractionResponse::Message(response))
+        .await
+    {
+        error!("Gagal membalas interaksi tombol: {error}");
+    }
+}
+
 /// Handles the panel's buttons. Unknown components are ignored.
 pub async fn handle_component(
     ctx: &Context,
@@ -790,27 +798,11 @@ pub async fn handle_component(
         return;
     };
     if !panel_is_current(state.panel_message(guild).await, component.message.id) {
-        let response = CreateInteractionResponseMessage::new()
-            .content("Panel sudah kedaluwarsa, pakai /play lagi.")
-            .ephemeral(true);
-        if let Err(error) = component
-            .create_response(&ctx.http, CreateInteractionResponse::Message(response))
-            .await
-        {
-            error!("Gagal membalas interaksi tombol: {error}");
-        }
+        respond_ephemeral(component, ctx, "Panel sudah kedaluwarsa, pakai /play lagi.").await;
         return;
     }
     if !member_is_dj(component.member.as_ref(), state) {
-        let response = CreateInteractionResponseMessage::new()
-            .content("Kamu tidak memiliki izin untuk mengontrol pemutaran.")
-            .ephemeral(true);
-        if let Err(error) = component
-            .create_response(&ctx.http, CreateInteractionResponse::Message(response))
-            .await
-        {
-            error!("Gagal membalas interaksi tombol: {error}");
-        }
+        respond_ephemeral(component, ctx, "Kamu tidak memiliki izin untuk mengontrol pemutaran.").await;
         return;
     }
     if let Err(error) = component
@@ -852,10 +844,7 @@ pub async fn handle_component(
 async fn toggle_core(ctx: &Context, state: &Arc<Shared>, guild: u64) {
     match state.playback(guild).await {
         Playback::Playing(handle) => {
-            let paused = handle
-                .get_info()
-                .await
-                .is_ok_and(|info| matches!(info.playing, PlayMode::Pause));
+            let paused = is_paused(&handle).await;
             if let Err(error) = apply_pause(ctx, state, guild, &handle, !paused).await {
                 error!("Gagal mengubah status jeda di guild {guild}: {error}");
             }
