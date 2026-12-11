@@ -201,9 +201,7 @@ impl Shared {
     /// Drops everything the idle timer owns once the bot has left the guild.
     /// The panel slot goes too, so its buttons stop working.
     async fn clear_idle(&self, guild: u64) {
-        if let Some(prefetch) = self.prefetches.lock().await.remove(&guild) {
-            prefetch.abort();
-        }
+        self.cancel_prefetch(guild).await;
         self.queues.lock().await.remove(&guild);
         self.playing.lock().await.remove(&guild);
         self.channels.lock().await.remove(&guild);

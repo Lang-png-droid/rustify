@@ -699,6 +699,20 @@ pub async fn resolve_query(
     Ok(track)
 }
 
+/// Stream source label for a direct link, doubling as the accepted-host list.
+/// Order matters: `music.youtube.com` also contains `youtube.com`.
+fn direct_source(url: &str) -> Option<&'static str> {
+    [
+        ("music.youtube.com", "YouTube Music"),
+        ("youtube.com", "YouTube"),
+        ("youtu.be", "YouTube"),
+        ("soundcloud.com", "SoundCloud"),
+        ("deezer.com", "Deezer"),
+    ]
+    .into_iter()
+    .find_map(|(host, label)| url.contains(host).then_some(label))
+}
+
 /// Resolve a supported direct URL, enriching Apple Music links through iTunes.
 pub async fn resolve_url(
     http: &Client,
@@ -706,19 +720,6 @@ pub async fn resolve_url(
     url: &str,
 ) -> Result<ResolvedTrack, String> {
     let lower = url.to_lowercase();
-    if !([
-        "music.apple.com",
-        "deezer.com",
-        "soundcloud.com",
-        "youtube.com",
-        "youtu.be",
-        "music.youtube.com",
-    ]
-    .iter()
-    .any(|host| lower.contains(host)))
-    {
-        return Err("Tautan musik tidak didukung.".to_string());
-    }
     if lower.contains("music.apple.com") {
         let track_id = url
             .split(['?', '#'])
@@ -781,6 +782,9 @@ pub async fn resolve_url(
             album: meta.album,
         });
     }
+    let Some(source) = direct_source(&lower) else {
+        return Err("Tautan musik tidak didukung.".to_string());
+    };
     let mut ytdl = YoutubeDl::new(http.clone(), url.to_string()).user_args(ytdl_args.to_vec());
     let mut results = ytdl
         .query(1)
@@ -802,7 +806,7 @@ pub async fn resolve_url(
         url: result.webpage_url.unwrap_or(result.url),
         duration,
         thumbnail: result.thumbnail,
-        source: "Direct URL",
+        source,
         album: None,
     })
 }
@@ -1189,5 +1193,24 @@ mod tests {
             candidate_score(title, artist, None, "Amnesia Al Ghazali")
         });
         assert_eq!(best, Some(("Amnesia", "Al Ghazali")));
+    }
+
+    #[test]
+    fn direct_links_carry_their_own_source_label() {
+        assert_eq!(
+            direct_source("https://music.youtube.com/watch?v=x"),
+            Some("YouTube Music")
+        );
+        assert_eq!(
+            direct_source("https://www.youtube.com/watch?v=x"),
+            Some("YouTube")
+        );
+        assert_eq!(direct_source("https://youtu.be/x"), Some("YouTube"));
+        assert_eq!(
+            direct_source("https://soundcloud.com/a/b"),
+            Some("SoundCloud")
+        );
+        assert_eq!(direct_source("https://www.deezer.com/track/1"), Some("Deezer"));
+        assert_eq!(direct_source("https://example.com/x"), None);
     }
 }
