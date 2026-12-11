@@ -95,7 +95,7 @@ fn render_active_embed(view: &PanelView) -> CreateEmbed {
     };
 
     // One timing line: the strip and its caption stay in the same group, and
-    // Track metadata is a thin suffix instead of a separate block.
+    // track metadata is a thin suffix instead of a separate block.
     let mut description = format!(
         "`{}`\n{}",
         progress(view.position, view.duration),
@@ -127,13 +127,8 @@ fn render_active_embed(view: &PanelView) -> CreateEmbed {
         .footer(CreateEmbedFooter::new("Rustify"));
 
     // `image` spans the embed width (~400px) against ~80px for `thumbnail`.
-    // A non-HTTP URL 400s the whole panel edit, so drop it instead.
-    if let Some(url) = view
-        .thumbnail
-        .as_deref()
-        .map(str::trim)
-        .filter(|url| url.starts_with("http://") || url.starts_with("https://"))
-    {
+    // A non-HTTP or malformed URL 400s the whole panel edit, so drop it instead.
+    if let Some(url) = view.thumbnail.as_deref().and_then(valid_artwork_url) {
         embed = embed.image(url);
     }
 
@@ -162,17 +157,10 @@ fn format_metadata(
     looping: bool,
 ) -> Option<String> {
     let mut parts = Vec::with_capacity(6);
-    if let Some(album) = album.map(str::trim).filter(|album| !album.is_empty()) {
-        parts.push(format!(
-            "Album: {}",
-            truncate_chars(&collapse_whitespace(album), MAX_META_CHARS)
-        ));
-    }
-    if let Some(source) = source.map(str::trim).filter(|source| !source.is_empty()) {
-        parts.push(format!(
-            "Source: {}",
-            truncate_chars(&collapse_whitespace(source), MAX_META_CHARS)
-        ));
+    for (label, raw) in [("Album", album), ("Source", source)] {
+        if let Some(value) = raw.map(collapse_whitespace).filter(|s| !s.is_empty()) {
+            parts.push(format!("{label}: {}", truncate_chars(&value, MAX_META_CHARS)));
+        }
     }
     if let Some(id) = requester {
         parts.push(format!("Diminta oleh <@{id}>"));
@@ -303,6 +291,18 @@ fn format_mmss(d: Duration) -> String {
     format!("{mins}:{secs:02}")
 }
 
+fn valid_artwork_url(raw: &str) -> Option<&str> {
+    let url = raw.trim();
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if host.is_empty() || url.chars().any(char::is_whitespace) {
+        return None;
+    }
+    Some(url)
+}
+
 fn collapse_whitespace(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -315,7 +315,8 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     if count <= max_chars {
         return text.to_string();
     }
-    let mut out: String = text.chars().take(max_chars - 1).collect();
+    let prefix: String = text.chars().take(max_chars - 1).collect();
+    let mut out = prefix.trim_end().to_string();
     out.push('…');
     out
 }
@@ -557,6 +558,10 @@ mod tests {
             "title longer than {MAX_TITLE_CHARS} chars: {title:?}"
         );
         assert!(title.ends_with('…'), "expected ellipsis in {title:?}");
+        assert!(
+            !title.ends_with(" …"),
+            "truncated title should not leave trailing space before ellipsis: {title:?}"
+        );
         assert_eq!(embed["author"]["name"], "SEDANG DIPUTAR");
         assert!(
             !embed["description"]
@@ -820,25 +825,68 @@ mod tests {
 
     #[test]
     fn artwork_uses_http_image_and_never_thumbnail() {
-        let bad = PanelView {
-            status: Status::Playing,
-            thumbnail: Some("ftp://x".to_string()),
-            ..Default::default()
-        };
-        let bad_embed = embed_json(&bad);
-        assert!(bad_embed.get("image").is_none());
-        assert!(bad_embed.get("thumbnail").is_none());
+        let invalid = [
+            "",
+            "   ",
+            "ftp://x",
+            "data:image/png;base64,abc",
+            "javascript:alert(1)",
+            "https://",
+            "https:///path.png",
+            "https://x/cover with space.png",
+        ];
+        for raw in invalid {
+            let bad = PanelView {
+                status: Status::Playing,
+                thumbnail: Some(raw.to_string()),
+                ..Default::default()
+            };
+            let bad_embed = embed_json(&bad);
+            assert!(
+                bad_embed.get("image").is_none(),
+                "invalid url {raw:?} must be dropped: {bad_embed}"
+            );
+            assert!(bad_embed.get("thumbnail").is_none());
+        }
 
-        let good = PanelView {
+        for (raw, expected) in [
+            ("http://x/cover.jpg", "http://x/cover.jpg"),
+            (" https://x/cover.png ", "https://x/cover.png"),
+        ] {
+            let good = PanelView {
+                status: Status::Playing,
+                thumbnail: Some(raw.to_string()),
+                ..Default::default()
+            };
+            let good_embed = embed_json(&good);
+            assert_eq!(good_embed["image"]["url"], expected);
+            assert!(
+                good_embed.get("thumbnail").is_none(),
+                "thumbnail must never be set alongside image: {good_embed}"
+            );
+        }
+    }
+
+    #[test]
+    fn queue_items_truncate_at_120_chars_without_trailing_space() {
+        let long_item = "Artist Name — Song Title ".repeat(10);
+        let view = PanelView {
             status: Status::Playing,
-            thumbnail: Some(" https://x/cover.png ".to_string()),
+            next: vec![long_item],
             ..Default::default()
         };
-        let good_embed = embed_json(&good);
-        assert_eq!(good_embed["image"]["url"], "https://x/cover.png");
+        let embed = embed_json(&view);
+        let description = embed["description"].as_str().expect("description");
+        let line = description.lines().last().expect("queue line");
+        let item = line.strip_prefix("▸ ").expect("queue prefix");
         assert!(
-            good_embed.get("thumbnail").is_none(),
-            "thumbnail must never be set alongside image: {good_embed}"
+            item.chars().count() <= MAX_NEXT_ITEM_CHARS,
+            "queue item exceeded {MAX_NEXT_ITEM_CHARS} chars: {item:?}"
+        );
+        assert!(item.ends_with('…'), "expected ellipsis in {item:?}");
+        assert!(
+            !item.ends_with(" …"),
+            "truncated queue item should not leave trailing space before ellipsis: {item:?}"
         );
     }
 
