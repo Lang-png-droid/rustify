@@ -195,7 +195,13 @@ impl SearchHit {
             self.duration.and_then(duration_from_seconds),
             canonical,
             query,
-        )
+        ) && canonical.is_none_or(|meta| {
+            !self.artist.trim().is_empty()
+                || title_represents_metadata(
+                    title_without_artist_prefix(&meta.artist, &self.title),
+                    &meta.title,
+                )
+        })
     }
 }
 
@@ -305,6 +311,43 @@ fn is_music_video(title: &str) -> bool {
         || lower
             .split(|character: char| !character.is_alphanumeric() && character != '/')
             .any(|token| token == "mv" || token == "m/v")
+}
+
+/// Whether an artist-less result's title genuinely represents the metadata
+/// title: every meaningful metadata word appears and the result carries at
+/// most `metadata_words + 2` words. YouTube Music flat-playlist rows carry no
+/// artist, so the title alone has to carry the match.
+///
+/// Catalogue qualifiers such as `(feat. Ariel)` or `(Remastered 2011)` are
+/// dropped from the metadata side only, so a clean `Hujan` still matches a
+/// qualified metadata title. Candidate qualifiers stay counted, so a padded
+/// noise title still exceeds the word budget.
+fn title_represents_metadata(candidate_title: &str, metadata_title: &str) -> bool {
+    let stripped = strip_qualifiers(metadata_title);
+    let mut metadata_words = meaningful_words(&stripped);
+    if metadata_words.is_empty() {
+        metadata_words = meaningful_words(metadata_title);
+    }
+    let candidate_words = meaningful_words(candidate_title);
+    !metadata_words.is_empty()
+        && metadata_words.iter().all(|word| candidate_words.contains(word))
+        && candidate_words.len() <= metadata_words.len() + 2
+}
+
+/// Drops parenthetical and bracketed groups, nested ones included, so metadata
+/// qualifiers do not have to appear in the candidate title.
+fn strip_qualifiers(value: &str) -> String {
+    let mut stripped = String::with_capacity(value.len());
+    let mut depth = 0usize;
+    for character in value.chars() {
+        match character {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => stripped.push(character),
+            _ => {}
+        }
+    }
+    stripped
 }
 
 fn search_result_is_usable(
@@ -571,6 +614,13 @@ async fn playable_search(
             results.into_iter().filter(|result| {
                 let duration = result.duration.and_then(duration_from_seconds);
                 search_result_is_usable(result_title(result), duration, canonical, query)
+                    && canonical.is_none_or(|meta| {
+                        !result_artist(result).trim().is_empty()
+                            || title_represents_metadata(
+                                title_without_artist_prefix(&meta.artist, result_title(result)),
+                                &meta.title,
+                            )
+                    })
             }),
             |result| {
                 let artist = result_artist(result);
@@ -824,7 +874,14 @@ fn speculative_matches_metadata(
     metadata: &SongMetadata,
 ) -> bool {
     search_result_is_usable(title, duration, Some(metadata), &metadata_title(metadata))
-        && (artist.trim().is_empty() || artist_words_match(artist, &metadata.artist))
+        && if artist.trim().is_empty() {
+            title_represents_metadata(
+                title_without_artist_prefix(&metadata.artist, title),
+                &metadata.title,
+            )
+        } else {
+            artist_words_match(artist, &metadata.artist)
+        }
 }
 
 fn artist_words_match(candidate: &str, canonical: &str) -> bool {
@@ -1159,6 +1216,77 @@ mod tests {
         assert!(!speculative_matches_metadata("Song", "Other Artist", Some(Duration::from_secs(180)), &meta));
         assert!(!speculative_matches_metadata("Totally Different", "Artist", Some(Duration::from_secs(180)), &meta));
         assert!(!speculative_matches_metadata("Song", "Artist", Some(Duration::from_secs(400)), &meta));
+    }
+
+    #[test]
+    fn artistless_candidate_must_represent_the_metadata_title() {
+        let meta = SongMetadata {
+            title: "Hujan".to_string(),
+            artist: "Utopia".to_string(),
+            album: None,
+            duration: Some(Duration::from_secs(236)),
+            thumbnail: None,
+        };
+        let duration = Some(Duration::from_secs(236));
+        // The flat YouTube Music row that won the wrong pick has no artist and
+        // pads the title, so one shared word is not enough.
+        assert!(!speculative_matches_metadata(
+            "Suara Hujan Untuk Relaksasi Tidur, Bersantai, Fokus",
+            "",
+            duration,
+            &meta
+        ));
+        // A title that covers the metadata title stays usable without an artist.
+        assert!(speculative_matches_metadata("Hujan", "", duration, &meta));
+        assert!(speculative_matches_metadata(
+            "Utopia - Hujan",
+            "",
+            duration,
+            &meta
+        ));
+        assert!(speculative_matches_metadata(
+            "Hujan (Official Audio)",
+            "",
+            duration,
+            &meta
+        ));
+    }
+
+    #[test]
+    fn artistless_candidate_ignores_metadata_qualifiers() {
+        let duration = Some(Duration::from_secs(236));
+        let qualified = |title: &str| SongMetadata {
+            title: title.to_string(),
+            artist: "Utopia".to_string(),
+            album: None,
+            duration,
+            thumbnail: None,
+        };
+        for metadata_title in [
+            "Hujan (feat. Ariel)",
+            "Hujan (Remastered 2011)",
+            "Hujan [Live]",
+        ] {
+            assert!(speculative_matches_metadata(
+                "Hujan",
+                "",
+                duration,
+                &qualified(metadata_title)
+            ));
+        }
+        assert!(speculative_matches_metadata(
+            "Bohemian Rhapsody",
+            "",
+            duration,
+            &qualified("Bohemian Rhapsody (Remastered 2011)")
+        ));
+        // Stripping metadata qualifiers must not let a padded noise title through.
+        assert!(!speculative_matches_metadata(
+            "Suara Hujan Untuk Relaksasi Tidur, Bersantai, Fokus",
+            "",
+            duration,
+            &qualified("Hujan (feat. Ariel)")
+        ));
     }
 
     fn ytdl_result(
